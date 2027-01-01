@@ -250,9 +250,8 @@ std::string undischarged(const O &Binding) {
   if (shortObjects(Binding))
     return "no proof, and no counterexample because the search does not know "
            "the limit of 32 bits for the object of a pointer in address space "
-           "6 in a function with a floating-point operation, and the pointer "
-           "has another use: a cast, G_PTRTOINT, or a copy of the same "
-           "register";
+           "6 in a function with a floating-point operation, and the old side "
+           "has two accesses through such a pointer";
   if (isLicensed(Binding))
     if (auto Reason = licenceReason(Binding); !Reason.empty())
       return Reason;

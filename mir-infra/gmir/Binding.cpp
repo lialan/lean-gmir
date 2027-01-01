@@ -1527,6 +1527,11 @@ static void recordObjects(V &Binding, const Pair &P) {
   B["objectHoles"] = std::move(Holes);
 }
 
+static bool hasClaim(const O &Binding) {
+  auto Kind = str(Binding, "kind");
+  return Kind != "UNSUPPORTED" && Kind != "UNKNOWN";
+}
+
 // Does a side have two accesses through one pointer of address space 6?
 static std::array<bool, 2> findShortObjects(const Pair &P) {
   std::array<bool, 2> Found = {false, false};
@@ -1541,10 +1546,8 @@ static std::array<bool, 2> findShortObjects(const Pair &P) {
 static void recordShortObjects(V &Binding, const Pair &P) {
   auto &B = *Binding.getAsObject();
   auto Found = findShortObjects(P);
-  if (str(B, "kind") == "UNSUPPORTED" || (!Found[0] && !Found[1]) ||
-      !object(obj(P.old), "facts").get("shortEscapes"))
-    return;
-  B["shortObjects"] = A{Found[0], Found[1]};
+  if (hasClaim(B) && (Found[0] || Found[1]))
+    B["shortObjects"] = A{Found[0], Found[1]};
 }
 bool shortObjects(const O &Binding) {
   const auto *Sides = Binding.getArray("shortObjects");
@@ -1942,8 +1945,8 @@ static V bindPointers(const Pair &P, const O &Analysis, O &Location,
   // floating-point operations has shortObjects. No other model has a check.
   auto Found = findShortObjects(Expanded->Pairing);
   const auto &B = obj(Binding);
-  if ((Found[0] || Found[1]) && str(B, "kind") != "UNSUPPORTED" &&
-      !B.get("objectAccesses") && !isFloatFlow(B))
+  if ((Found[0] || Found[1]) && hasClaim(B) && !B.get("objectAccesses") &&
+      !isFloatFlow(B))
     return O{{"kind", "UNSUPPORTED"},
              {"reason", "two accesses through a pointer of address space 6 in "
                         "this model"}};

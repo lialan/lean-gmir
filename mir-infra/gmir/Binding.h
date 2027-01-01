@@ -310,12 +310,10 @@ struct ObjectAccesses {
 ObjectAccesses objectAccesses(const O &Facts);
 // The model of floating-point operations with memory has no condition about the
 // object of a pointer. Is a counterexample in this direction not possible for
-// that reason? The old side has two accesses through one pointer of address
-// space 6, and a function also uses the number of this pointer in another way:
-// a cast, a G_PTRTOINT, or a copy of the same entry register. Then a
-// counterexample could go around the end of address space 6. Without such a
-// use, both functions have only sums of 32 bits, and a pointer that does not go
-// around the end gives the same difference.
+// that reason? This is so if the old side has two accesses through one pointer
+// of address space 6. A counterexample could have addresses that one object
+// cannot contain: a sum goes around the end of the address space, or the
+// distance of two accesses is half of the address space.
 bool shortObjects(const O &Binding);
 // The number of an instruction and the reason, if a value that depends on a
 // register without a value has more than one use, and splitUndefined does not

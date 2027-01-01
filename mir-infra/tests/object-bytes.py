@@ -15,8 +15,8 @@ P, R, N, S = "PROVED", "REFUTED", "UNKNOWN", "UNSUPPORTED"
 BETWEEN = ("no proof, and no counterexample in which the new side can access the bytes between two accesses of the old side: the "
            "pointers of these accesses are in one object")
 SIX_ADD = ("no proof, and no counterexample because the search does not know the limit of 32 bits for the object of a pointer in "
-           "address space 6 in a function with a floating-point operation, and the pointer has another use: a cast, G_PTRTOINT, or "
-           "a copy of the same register")
+           "address space 6 in a function with a floating-point operation, and the old side has two accesses through such a "
+           "pointer")
 PRIVATE = "no proof, and no counterexample because the final private memory of a kernel or a shader is not an observation"
 OPEN = "kernel did not discharge the complete claim"
 MIXED, MASK = "unsupported mixed memory profile", "unsupported G_PTRMASK: a pointer result in a function with a memory access"
@@ -127,6 +127,14 @@ COPY_SECOND = ["%j:_(i32) = COPY $sgpr0", *FULL, *CAST_SECOND[1:]]
 THIRD = wide("e", 12, size=4)
 
 
+WORD = "%w:_(i32) = COPY $vgpr7"
+ONE = [WORD, *wide("a", size=4)]
+# The second old load has a distance that the function does not know, and the new side does not use its value at one distance.
+DISTANCE = [WORD, "%q:_(p6) = G_PTR_ADD %z, %w(i32)", *wide("a", size=4), *wide("b", base="%q", size=4)]
+HALF = ["%h:_(i32) = G_CONSTANT i32 -2147483648", "%k:_(i1) = G_ICMP intpred(eq), %w(i32), %h",
+        "%o:_(i32) = G_SELECT %k(i1), %x, %b"]
+# Loads that are everywhere in the address space.
+AROUND = [*ADJACENT, *wide("e", 0x60000000, size=4), *wide("f", -0x60000000, size=4)]
 # The old side of the rows without a store to the stack.
 ONE_BLOCK = words(*ADJACENT, last="%b", stack=False)
 
@@ -210,8 +218,8 @@ CASES = {
     "kernel_six_split_high": (6, words(*JOINED, last="%dh"), words(*ADJACENT, last="%b"), N, N, PRIVATE),
     "six_sum_goes_around_high": (6, words(*wide("b", 4, size=4), last="%b", stack=False),
                                  words(*CAST_SECOND, last="%d", stack=False), R, R, "returns"),
-    # The model of floating-point operations has no rule for the object. So it has no counterexample if a function casts the
-    # pointer.
+    # The model of floating-point operations has no rule for the object. So it does not search for a counterexample if the old
+    # side has two accesses through one pointer.
     "six_add_cast_joined_high": (6, added(*ADJACENT, left="%a", right="%b"), added(*CAST_JOINED, left="%dl", right="%dh"), N, R,
                                  SIX_ADD),
     "six_add_cast_second_high": (6, added(*ADJACENT, left="%a", right="%b"),
@@ -225,9 +233,16 @@ CASES = {
     # Only the search is off. The proof does not need the limit, because it is for each memory.
     "six_add_cast_exchanged_high": (6, added(*ADJACENT, *CAST_SECOND, left="%a", right="%d"),
                                     added(*ADJACENT, *CAST_SECOND, left="%d", right="%a"), P, P, None),
-    # Without such a use, both functions have only sums of 32 bits. Then the wrong value is still REFUTED.
-    "six_add_other_word_high": (6, added(*ADJACENT, left="%a", right="%b"), added(*ADJACENT, left="%a", right="%a"), R, R,
-                                "returns"),
+    # No object contains both old loads if the distance is half of the address space.
+    "six_add_distance_high": (6, added(*DISTANCE, left="%a", right="%b"),
+                              added(*DISTANCE, *HALF, left="%a", right="%o"), N, N, SIX_ADD),
+    "six_add_around_high": (6, added(*AROUND, left="%a", right="%b"), added(*AROUND, left="%a", right="%a"), N, N, SIX_ADD),
+    # Known loss, W68. Wanted: REFUTED, because the values are different.
+    "six_add_other_word_high": (6, added(*ADJACENT, left="%a", right="%b"), added(*ADJACENT, left="%a", right="%a"), N, N,
+                                SIX_ADD),
+    # One access through the pointer: the search is on.
+    "six_add_one_access_high": (6, added(*ONE, left="%a", right="%w"), added(*ONE, left="%a", right="%a"), R, R, "returns"),
+    "six_add_one_exchanged_high": (6, added(*ONE, left="%a", right="%w"), added(*ONE, left="%w", right="%a"), P, P, None),
     "store_between_loads": (1, [*BYTES, *reads(0, 3)], [*BYTES, *store("%x8", "c", 8, 1), *reads(0, 3)], S, None, MIXED),
 }
 

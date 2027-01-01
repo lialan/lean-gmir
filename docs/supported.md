@@ -745,10 +745,12 @@ These limits also apply:
     apart, for example because an address wraps at 32 bits, give no counterexample. This is also true if the accesses are
     adjacent, and if both sides return. A single access has no such limit: if its address is a sum that wraps, the same
     sum of the pointer in address space 4 is another address, and this is a counterexample.
-  - The model of floating-point operations with memory or blocks does not know this limit. So its result is `UNKNOWN` and
-    not `REFUTED` if the old side has two accesses through one pointer of address space 6 and a function also uses the
-    number of this pointer in another way: a `G_ADDRSPACE_CAST`, a `G_PTRTOINT`, or a second `COPY` of its entry register.
-    The proof does not need the limit, so `PROVED` is possible.
+  - The model of floating-point operations with memory or blocks does not know this limit. So it does not search for a
+    counterexample if the old side has two or more accesses through one pointer of address space 6. A wrong new side is
+    then `UNKNOWN` and not `REFUTED`. The proof does not need the limit, so `PROVED` is possible.
+  - For a function with an access in address space 6, the search finds only executions in which the new side returns. The
+    exception is a kernel or a shader that accesses the stack. So without this exception, a wrong new access outside the
+    bytes of the old side is `UNKNOWN` if its value is not used.
   - **Known wrong answer (W68): the old side reads through a `G_ADDRSPACE_CAST` from address space 6.** The rule does not
     follow the cast, so an access through it is not in the group of the pointer. One such access of the old side is sufficient:
     a new read between it and another old access can still be `REFUTED`, although it is permitted. The limit of 32 bits

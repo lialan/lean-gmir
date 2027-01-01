@@ -1,5 +1,4 @@
 #include "Control.h"
-#include "FloatFlow.h"
 #include "UndefinedUses.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringExtras.h"
@@ -2986,7 +2985,11 @@ class ShortPointers {
           !Bytes || !Align)
         return false;
       if (Align % Bytes) {
-        E.emit(TargetOpcode::COPY, "address space 6:ranges", 0, {}, Address);
+        // A model without this row gives the name in its reason.
+        E.emit(TargetOpcode::COPY,
+               "load from address space 6 with an alignment that is smaller "
+               "than its size",
+               0, {}, Address);
         auto &Row = *E.Rows.back().getAsObject();
         Row["ranges"] = O{{"size", Bytes}, {"overlap", false}, {"wrap", true}};
         Row["shortPointer"] = true;
@@ -3014,11 +3017,6 @@ class ShortPointers {
   }
 
 public:
-  // Is the number of such a pointer more than an address in address space 6?
-  bool Escapes = false;
-  // The physical registers that give such a pointer, and the others.
-  std::set<std::string> Entries[2];
-
   ShortPointers(Expander &E, unsigned High)
       : E(E), Addresses(E.Facts), High(High) {}
 
@@ -3034,10 +3032,6 @@ public:
     for (const auto &Arg : array(MI, "operands"))
       if (auto Reg = obj(Arg).getInteger("vreg"))
         Uses |= space(*Reg) == Short;
-    for (const auto &Arg : array(MI, "operands"))
-      if (auto Phys = obj(Arg).getString("phys"))
-        for (const auto &Unit : registerUnits(*Phys))
-          Entries[Uses].insert(Unit);
     if (!Uses) {
       E.push(MI);
       return true;
@@ -3065,7 +3059,6 @@ public:
     }
     if (Flags || Regs->size() != 2)
       return false;
-    Escapes |= Op == "G_PTRTOINT" || Op == "G_ADDRSPACE_CAST";
     if ((Op == "G_PTRTOINT" || Op == "G_INTTOPTR") && IsWord(Dst) &&
         IsWord(Source)) {
       E.emit(TargetOpcode::COPY, "COPY", 0, Dst, Source);
@@ -3100,8 +3093,6 @@ std::optional<ExpandedPair> expandShortPointers(const Pair &P,
     return std::nullopt;
   ExpandedPair Result{P, {}, {}, {}, {}, {}};
   A Gaps;
-  bool Escapes = false;
-  std::set<std::string> Entries[2];
   for (unsigned Side : {0u, 1u}) {
     const auto &Facts = object(obj(*Endpoints[Side]), "facts");
     const auto *GPU = Facts.getObject("amdgpu");
@@ -3117,9 +3108,6 @@ std::optional<ExpandedPair> expandShortPointers(const Pair &P,
       ++E.Current;
     }
     Pointers.finish();
-    Escapes |= Pointers.Escapes;
-    for (bool Uses : {false, true})
-      Entries[Uses].merge(Pointers.Entries[Uses]);
     moveGaps(Analysis, E, Side, Gaps);
     Result.Origin[Side] = E.Origin;
     V &Endpoint = Side ? Result.Pairing.now : Result.Pairing.old;
@@ -3135,13 +3123,6 @@ std::optional<ExpandedPair> expandShortPointers(const Pair &P,
     Steps["straightCause"] = "a load from address space 6";
     (*Endpoint.getAsObject())["facts"] = std::move(Steps);
   }
-  // See shortObjects in Binding.h.
-  Escapes |= llvm::any_of(Entries[1], [&](const std::string &Unit) {
-    return Entries[0].count(Unit);
-  });
-  if (Escapes)
-    for (V *Endpoint : {&Result.Pairing.old, &Result.Pairing.now})
-      (*Endpoint->getAsObject()->getObject("facts"))["shortEscapes"] = true;
   Result.Analysis = O{{"context", A{}},
                       {"joints", A{}},
                       {"ports", A{}},
