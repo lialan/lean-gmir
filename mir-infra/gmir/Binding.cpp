@@ -1070,7 +1070,18 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                     s.PairedChoices;
     // Two 128-bit vector inputs can supply 32 independent byte lanes.
     unsigned InputLimit = s.Vector && s.FixChoices ? 32 : WidePlan ? 16 : 4;
-    if ((s.memory && !s.Reads && !s.FinalStore &&
+    // Here the two sides can have different stores. The complete programs give
+    // only a counterexample: an execution of both sides without undefined
+    // behavior whose memory or exit registers differ. Scalar registers keep
+    // the one form that has no scalar exit.
+    bool Vectors = llvm::all_of(inputs, [](const V &Entry) {
+      return arr(Entry)[0].getAsString()->starts_with("VGPR");
+    });
+    SmallVector<StringRef> Exits;
+    StringRef(left).split(Exits, ',');
+    Vectors &= llvm::all_of(
+        Exits, [](StringRef Name) { return Name.starts_with("VGPR"); });
+    if ((s.memory && !s.Reads && !s.FinalStore && !Vectors &&
          (x.size() != 1 || left != "VGPR0")) ||
         inputs.size() > InputLimit || old.nodes.size() > ProgramLimit ||
         now.nodes.size() > ProgramLimit)

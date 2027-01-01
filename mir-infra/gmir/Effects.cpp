@@ -1869,8 +1869,9 @@ static void emitStorePrograms(raw_ostream &S, const O &B) {
         S << ")";
       }
     }
-    S << "],.ret \"" << str(P, "terminal") << "\" [(" << num(P, "width") << ","
-      << num(P, "location") << ")]⟩],by decide +kernel,by decide +kernel⟩\n";
+    S << "],";
+    emitReturnJump(S, P);
+    S << "⟩],by decide +kernel,by decide +kernel⟩\n";
   }
 }
 // A straight program has its loads at their places.

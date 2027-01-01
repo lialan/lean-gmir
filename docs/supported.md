@@ -645,6 +645,12 @@ These limits also apply:
   store wrote and the old version returns the value from before the store. A correct pair of this form is usually `UNKNOWN`. An
   additional load from a different address is `UNSUPPORTED`. This limit is not for a load that only
   becomes wider (see the item above).
+- **A store on one side only.** A store to memory of the caller is an effect. In an AMDGPU function with one block and
+  without a load, a change that removes, adds or moves an ordinary store to address space 1 is `REFUTED` if an exit register
+  or a final byte can differ. In the counterexample, each access of both sides has its permission and its alignment. The
+  values of the live-ins and the results must be in VGPRs. If the final bytes are always equal, for example because a later store
+  overwrites the removed one, the result is `UNKNOWN`. An added store that is wrong only because its address can be
+  invalid is also `UNKNOWN`. A function with a stack object is `UNSUPPORTED`.
 - **Loops and branches.** Both sides must have blocks that agree. A pass that
   changes the control flow usually gets no verdict. A function with floating-point operations has
   [separate limits](#floating-point-functions-with-blocks-loads-or-stores).
