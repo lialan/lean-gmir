@@ -1566,11 +1566,12 @@ struct Expander {
     return true;
   }
 
-  // llvm.amdgcn.workitem.id.*: a field of an input register. The launch gives
-  // no number above `max`. Another number has the value poison here, as in
-  // legalizeWorkitemIDIntrinsic of AMDGPULegalizerInfo.cpp. So the steps are
-  // exact for each word that a launch can give. The register has its entry
-  // value only at the start of the function.
+  // llvm.amdgcn.workitem.id.*: the steps of legalizeWorkitemIDIntrinsic in
+  // AMDGPULegalizerInfo.cpp. A packed field has no G_ASSERT_ZEXT there, and a
+  // complete register has one. A launch gives no number above `max`, so the
+  // steps are exact for each word that a launch can give. `launch` of the
+  // binding has these words: another word is not a counterexample. The register
+  // has its entry value only at the start of the function.
   static unsigned workitemDimension(const O &MI) {
     if (str(MI, "mnemonic") != "G_INTRINSIC")
       return 3;
@@ -1628,8 +1629,6 @@ struct Expander {
     if (!Regs || Regs->size() != 1 || bits(type(Regs->front())) != 32 ||
         num(MI, "flags"))
       return fail("unsupported read of the number of the workitem");
-    // A bound that is not a complete field gives a false counterexample above
-    // it.
     unsigned Shift, Width;
     if (!llvm::isShiftedMask_32(Mask, Shift, Width) ||
         (Mask != ~0u && Width != 10) || !llvm::isMask_32(Max))
@@ -1642,7 +1641,9 @@ struct Expander {
       Word =
           binary(TargetOpcode::G_AND, "G_AND", "i32", Word, number(32, 1023));
     unsigned Dst = Regs->front(), Bound = llvm::bit_width(Max);
-    if (Bound >= std::min(Width, 32u)) {
+    if (!Max)
+      Word = number(32, 0);
+    if (!Max || Mask != ~0u || Bound == 32) {
       emit(TargetOpcode::COPY, "COPY", 0, Dst, Word);
       return true;
     }
@@ -1655,6 +1656,22 @@ struct Expander {
                       {"targetFlags", 0},
                       {"imm", std::to_string(Bound)}});
     return true;
+  }
+
+  // The words that a launch can give to the input registers of the numbers: for
+  // each register, its fields with their largest numbers. The other bits of a
+  // packed register are 0 (packWorkitemId of lean-rj-isa).
+  A launch() const {
+    std::map<std::string, A> Fields;
+    for (unsigned Dim = 0; Dim < 3; ++Dim)
+      if (const auto *Field = workitemField(Dim))
+        Fields[str(*Field, "reg")].push_back(
+            A{num(*Field, "mask"), num(*Field, "max")});
+    A Result;
+    if (!InputWords.empty())
+      for (auto &[Name, Word] : Fields)
+        Result.push_back(O{{"reg", Name}, {"fields", std::move(Word)}});
+    return Result;
   }
 
   // llvm.amdgcn.wavefrontsize: legalizeIntrinsic of AMDGPULegalizerInfo.cpp
@@ -3913,6 +3930,10 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis,
     moveGaps(Analysis, E, Side, Gaps);
     Result.WideCopy |= E.WideCopy;
     Result.Origin[Side] = E.Origin;
+    // Both sides have equal launch facts, if one has such an intrinsic.
+    for (auto &Input : E.launch())
+      if (!llvm::is_contained(Result.Launch, Input))
+        Result.Launch.push_back(std::move(Input));
     V &Endpoint = Side ? Result.Pairing.now : Result.Pairing.old;
     auto Steps = E.finish();
     if (Straight)
