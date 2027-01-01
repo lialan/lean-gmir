@@ -131,6 +131,8 @@ EVENTS = {
     "read_register": pair(["%a:_(i32) = G_READ_REGISTER !0"], None, [("a", "i32")]),
     "write_register": pair([WRITE], None, []),
     "barrier": pair([BARRIER], None, []),
+    # The barrier has no address. The claim says only that the two sides have the same memory operand.
+    "barrier_memory": pair([BARRIER + " :: (load (s32), addrspace 3)"], None, []),
     "trap": pair(["G_TRAP"], None, []),
     "debugtrap": pair(["G_DEBUGTRAP", FENCE], None, []),
     "ubsantrap": pair(["G_UBSANTRAP 12"], None, []),
@@ -201,6 +203,7 @@ SPLIT = [["bb.0:", "successors: %bb.1", "liveins: $vgpr2", "%n:_(i32) = COPY $vg
           "%c15:_(i32) = G_CONSTANT i32 15", FENCE, "G_BR %bb.1", "bb.1:", *change, "$vgpr16 = COPY %k(i32)",
           "S_ENDPGM 0, implicit $vgpr16"] for change in (OLD, NEW)]
 LATE = "%z:_(i32) = COPY $vgpr2"
+SPACES = "the memory operand and the pointer name different address spaces"
 REFUSED = {
     "rounding_and_addition": pair([ROUND, "%a:_(f32) = G_FADD %x, %y"], ["%a:_(f32) = G_FADD %x, %y", ROUND], ["a"], "UNSUPPORTED",
                                   "G_SET_ROUNDING can change the floating-point mode that G_FADD uses"),
@@ -214,6 +217,9 @@ REFUSED = {
     "function_and_division": pair([SIN, ADD, DIVIDE], None, ["a", ("q", "i32")], "UNSUPPORTED",
                                   "G_FSIN together with a division: G_UDIV"),
     "two_blocks": (*SPLIT, "UNSUPPORTED", "G_FENCE in a function with more than one block"),
+    # The pointer and the memory operand name different address spaces.
+    "prefetch_space": pair([PREFETCH.replace("addrspace 1", "addrspace 3")], None, [], "UNSUPPORTED", SPACES),
+    "va_start_space": pair(["%a:_(p5) = COPY $vgpr2", "G_VASTART %a(p5) :: (store (s32), addrspace 1)"], None, [], "UNSUPPORTED", SPACES),
     "event_sections": pair([FENCE + ", pcsections !0"], None, [], "UNSUPPORTED", "unsupported attribute pcsections"),
     "read_after_event": pair([LATE, WRITE], [WRITE, LATE], [("z", "i32")], "UNSUPPORTED",
                              "an event can read or change the register VGPR2"),

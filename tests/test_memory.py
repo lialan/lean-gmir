@@ -196,11 +196,33 @@ class Real(unittest.TestCase):
         "prelegalizer-combiner-divrem": {
             "test_sdiv_srem", "test_sdiv_srem_extra_sdiv", "test_sdiv_srem_extra_srem", "test_sdiv_srem_extra_use",
             "test_srem_sdiv", "test_udiv_urem", "test_urem_udiv",
-            *(f"test_{x}_v{n}" for x in ("sdiv_srem", "srem_sdiv", "udiv_urem", "urem_udiv") for n in (2, 4))},
-        "regbankcombiner-redundant-and": {"replaceRegWith_requires_copy"}}
+            *(f"test_{x}_v{n}" for x in ("sdiv_srem", "srem_sdiv", "udiv_urem", "urem_udiv") for n in (2, 4))}}
+    # The pointer of this LLVM test is a COPY from VGPR to SGPR. It can be different in each lane, so the tool refuses the function.
+    REFUSED = {"regbankcombiner-redundant-and": {"replaceRegWith_requires_copy": "lane-varying input to scalar bank"}}
+
+    def test_bank_rule(self):
+        """The LLVM test with a wrong bank, and the same function with a pointer that has no bank."""
+        pointer, right = "%0:sgpr(p1) = COPY $vgpr0_vgpr1", "%0:_(p1) = COPY $vgpr0_vgpr1"
+        row = "  - { id: 0, class: sgpr,"
+        for name, want in self.REFUSED.items():
+            with tempfile.TemporaryDirectory() as d:
+                sides = []
+                for side in ("before.mir", "after.mir"):
+                    text = (self.FILES / name / side).read_text()
+                    self.assertEqual((text.count(pointer), text.count(row)), (1, 1))
+                    sides.append(Path(d) / side)
+                    sides[-1].write_text(text.replace(pointer, right).replace(row, row.replace("sgpr", "_")))
+                out = Path(d) / "wrong"
+                gmir("diff", self.FILES / name / "before.mir", self.FILES / name / "after.mir", "--forward", "--output", out)
+                self.assertEqual({n: (r["status"], r.get("reason")) for n, r in native_report.functions(out).items()},
+                                 {n: ("UNSUPPORTED", reason) for n, reason in want.items()})
+                out = Path(d) / "right"
+                native_report.completed(gmir("diff", *sides, "--forward", "--output", out))
+                self.assertEqual({n: r["status"] for n, r in native_report.functions(out).items()}, dict.fromkeys(want, "PROVED"))
+                self.assertEqual({x["name"]: x["claim"]["status"] for x in native_report.accepted(out, replay(out))}, dict.fromkeys(want, "PROVED"))
 
     def test_verdicts_and_strict_replay(self):
-        self.assertEqual(sum(map(len, self.WANT.values())), 34)
+        self.assertEqual(sum(map(len, self.WANT.values())), 33)
         with tempfile.TemporaryDirectory() as d:
             def one(name):
                 out = Path(d) / name

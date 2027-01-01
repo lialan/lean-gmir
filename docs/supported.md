@@ -613,6 +613,14 @@ These limits also apply:
   statement about such an alias. If the two functions together access address space
   0 and address space 3 or 5, the result is `UNSUPPORTED` and the reason names the
   two address spaces.
+- **The address space of an AMDGPU access.** The type of the pointer and the memory operand each name an address space.
+  The two must be equal, because the type decides which memory the instruction accesses. If they are different, the result is
+  `UNSUPPORTED`. LLVM accepts such MIR for a plain access, but only tests that are written by hand usually have it. One form is an
+  exception: both functions start with the same volatile load from the same unspecified address, and the claim is about each value that
+  this load can give.
+  The tool knows the address operand of each operation that a model of the memory accepts, and of `G_PREFETCH`, `G_VASTART` and
+  `G_VAARG`. The limit is not for another operation that has a memory operand, for example a barrier. A claim can only say that the two
+  sides have the same such operation with the same memory operand, and it has no address.
 - **Memory.** Only some shapes with a small number of loads and stores. Unknown
   memory effects have no model. A function with floating-point operations has
   [separate limits](#floating-point-functions-with-blocks-loads-or-stores). [Atomic accesses](#atomic-accesses) have a model
@@ -656,6 +664,30 @@ These limits also apply:
   [separate limits](#floating-point-functions-with-blocks-loads-or-stores).
 - **Instruction selection.** AMDGPU and AArch64 have a small number of patterns that
   compare generic MIR with selected instructions. RISC-V has none.
+- **Register bank selection on AMDGPU.** The model of a function is about one active lane. A register with the bank `VGPR` or `VCC`
+  has a value for each lane. A register with the bank `SGPR` has one value for the wave, so the tool must see that each lane calculates
+  the same value. An instruction can have a result with the bank `SGPR` only if it obeys two conditions:
+  - Its operation is in a closed list. The list has literals, `COPY`, conversions of the bits, `G_SELECT`, many integer operations, `G_FNEG`
+    and `G_FABS`. The result of these operations has one value for the wave if each operand has one. Also in the list are `G_FPEXT`,
+    `G_FCANONICALIZE`, `G_FSQRT`, `G_FCMP`, `G_FCEIL`, `G_FFLOOR`, `G_INTRINSIC_TRUNC`, `G_FMA`, `G_FMAD`, `G_FMINNUM_IEEE` and
+    `G_FMAXNUM_IEEE`. They read the register `MODE`, which has one value for the wave, and the two functions must have the same denormal mode.
+    Other floating-point operations, for example `G_FADD`, are not in the list. For another operation the reason is `SGPR result of an
+    operation that is not known to be uniform`, with the name of the operation. An example is `llvm.amdgcn.workitem.id.x`, which has another
+    value in each lane. Some right functions are refused too, because the list has only operations that real functions need, and near forms of
+    them. Examples are `G_SMULH` and `llvm.amdgcn.groupstaticsize`, which has one value for all lanes.
+  - Each register operand has the bank `SGPR`, or it has no bank and its one definition is `G_CONSTANT` or `G_FCONSTANT`. So a `COPY` from
+    `VGPR` to `SGPR` is `UNSUPPORTED`. A `COPY` of a literal to a register without a bank is not a literal.
+
+  The instructions that read one lane for the wave are `llvm.amdgcn.readfirstlane`, `llvm.amdgcn.readlane`, `G_AMDGPU_READANYLANE` and
+  `G_AMDGPU_COPY_SCC_VCC`. They have their own conditions. Only the value that they read can be different in each lane. The number of the lane
+  in `llvm.amdgcn.readlane` must be a `COPY` of a physical SGPR. The rule is about each instruction of the input. It also applies if the
+  result has no use, and if the operand is undefined: an undefined `VGPR` value can be different in each lane. The rule does not depend on the
+  property `RegBankSelected`. If one register of a function has a bank or a class, a register without them can be different in each lane.
+  Selected functions have their own model, which has no `SGPR`. A load or an atomic operation with an `SGPR` result is also `UNSUPPORTED`,
+  with the reason `SGPR result of a memory access`. This includes a right load from an address that is equal in all lanes. One form is an
+  exception: if the two functions start with the same loads and end with one store, a load from the address space 1 or 4 can have an `SGPR`
+  result. The claim is then about each value that the loads can give, so it assumes nothing about another lane or thread. This form can also
+  have a `G_FMUL` in an `SGPR`.
 - **Register bank selection on AArch64.** The new side can have the property `RegBankSelected` that the old side does not have, if both
   sides are `Legalized`. A register bank says where the bits are, and the value keeps the width of its type. So a bank has no effect on the
   claim, and a `COPY` between two banks is a copy of the bits. The tool accepts `GPR` for one scalar or pointer of at most 64 bits, and `FPR`

@@ -191,6 +191,35 @@ MIXED["extend_p5_p0"], MIXED["extend_p3_p0"] = extends(5, 0), extends(3, 0)
 CONSTANT = {"extend_p4_p4": extends(4, 4), "extend_p1_p4": extends(1, 4)}
 
 
+def marked(kind, pointer, operand):
+    """An access whose memory operand names another address space than the type of its pointer."""
+    def make(new):
+        def body(ty, w):
+            address = "G_IMPLICIT_DEF" if kind == "prefix" else "COPY $vgpr0" if pointer in (3, 5) else f"COPY {PAIR}"
+            lines = ["%w:_(s32) = COPY $vgpr1", "%q:_(p1) = COPY " + PAIR, f"%p:_(p{pointer}) = {address}"]
+            at = lambda access: f"%p(p{pointer}) :: ({access} (s32){f', addrspace {operand}' if operand else ''})"
+            total = "%r:_(s32) = G_ADD " + ("%w, %v" if new else "%v, %w")
+            if kind == "load":
+                return [*lines, f"%v:_(s32) = G_LOAD {at('load')}", total, "$vgpr0 = COPY %r(s32)", "SI_RETURN implicit $vgpr0"]
+            lines.insert(0, "%v:_(s32) = COPY $vgpr0")
+            if kind == "store":
+                return [*lines, total, f"G_STORE %r(s32), {at('store')}", "SI_RETURN"]
+            # An equal volatile store at the start of both functions. Then LLVM's combine of a division and a remainder.
+            divide = ["%d:_(s32), %r:_(s32) = G_UDIVREM %v, %w"] if new else ["%d:_(s32) = G_UDIV %v, %w", "%r:_(s32) = G_UREM %v, %w"]
+            last = [f"G_STORE %{name}(s32), %q(p1) :: (store (s32), addrspace 1)" for name in "dr"]
+            divide.insert(1, last[0])
+            return [*lines, f"G_STORE %v(s32), {at('volatile store')}", *divide, last[1], "SI_RETURN"]
+        return body
+    return pointer, 32, make(False), make(True)
+
+
+MARKED = {"reload_load_p5_p1": (*marked("load", 5, 1), "unsupported load"), "reload_load_p1_p4": (*marked("load", 1, 4), "unsupported load"),
+          "reload_store_p5_p1": (*marked("store", 5, 1), "unsupported store"),
+          "reload_prefix_p1_p0": (*marked("prefix", 1, 0), "the memory operand and the pointer name different address spaces"),
+          "reload_prefix_p1_p3": (*marked("prefix", 1, 3), "the memory operand and the pointer name different address spaces")}
+MARKED_RIGHT = {"reload_load_p5": marked("load", 5, 5), "reload_store_p5": marked("store", 5, 5), "reload_prefix_p1": marked("prefix", 1, 1)}
+
+
 def compare_spaces(ty, w):
     """LLVM has no comparison between two address spaces."""
     return ["%q:_(p5) = COPY $vgpr1", f"%c:_(s1) = G_ICMP intpred(eq), %x({ty}), %q", f"%r:_({ty}) = G_SELECT %c(s1), %x, %y"]
@@ -280,6 +309,9 @@ if sys.argv[1] == "prove":
         assert (row["status"], row["reason"]) == ("UNSUPPORTED", f"address spaces 0 and {space} can name the same memory"), (name, row)
     for name, row in diff(CONSTANT, Path("spaces-constant"), 3, WAVE32).items():
         assert (row["status"], row["reason"]) == ("UNSUPPORTED", "store to constant memory"), (name, row)
+    check_right(diff(MARKED_RIGHT, Path("spaces-marked-right"), 0, WAVE32))
+    for name, row in diff({name: case[:-1] for name, case in MARKED.items()}, Path("spaces-marked"), 3, WAVE32).items():
+        assert (row["status"], row["reason"]) == ("UNSUPPORTED", MARKED[name][-1]), (name, row)
     assert "Type mismatch in generic instruction" in diff({"compare": (3, 32, compare_spaces, copy)}, Path("spaces-compare"), 2)
     changed = lambda body: lambda ty, w: [*body(ty, w), "%n:_(s32) = G_CONSTANT i32 0"]
     cases = {name: (space, w, body, changed(body)) for name, (space, w, body, _) in OPEN.items()}

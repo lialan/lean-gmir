@@ -1219,8 +1219,12 @@ class NativeBatch(unittest.TestCase):
                     "G_STORE %4(i32), %3(p0) :: (" + ("volatile " if volatile else "") + "store (i32))",
                     "SI_RETURN"]
 
-        def banked(op, pred="ne"):
-            return ["%0:sgpr(p1) = COPY $vgpr0_vgpr1", "%1:sgpr(i32) = COPY $sgpr0",
+        # A COPY from VGPR to SGPR breaks the bank rule: the pointer can be different in each lane.
+        varying = ["%0:sgpr(p1) = COPY $vgpr0_vgpr1"]
+        unbanked = ["%0:_(p1) = COPY $vgpr0_vgpr1"]
+
+        def banked(op, pred="ne", pointer=varying):
+            return [*pointer, "%1:sgpr(i32) = COPY $sgpr0",
                     "%2:sgpr(i32) = G_CONSTANT i32 1",
                     f"%3:sreg_32(i32) = G_ICMP intpred({pred}), %1, %2",
                     f"%4:sgpr(i32) = {op}",
@@ -1239,6 +1243,8 @@ class NativeBatch(unittest.TestCase):
             "second": (old, [*old[:-1], *old[-2:]]),
             "banked": (banked("G_AND %3, %2"), banked("COPY %3(i32)")),
             "predicate": (banked("COPY %3(i32)"), banked("COPY %3(i32)", "eq")),
+            "banked_right": (banked("G_AND %3, %2", pointer=unbanked), banked("COPY %3(i32)", pointer=unbanked)),
+            "predicate_right": (banked("COPY %3(i32)", pointer=unbanked), banked("COPY %3(i32)", "eq", unbanked)),
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1249,13 +1255,16 @@ class NativeBatch(unittest.TestCase):
                        "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(run.returncode, 4, run.stderr)
             rows = json.loads(run.stdout)["runs"][0]["functions"]
-            for name, space in (("flat", 0), ("offset_store", 0), ("banked", 1)):
+            for name, space in (("flat", 0), ("offset_store", 0), ("banked_right", 1)):
                 row = rows[name]
                 self.assertEqual(row["status"], "PROVED", row)
                 self.assertEqual(row["reverse"]["status"], "PROVED")
                 self.assertEqual(row["scope"], "Function")
                 self.assertEqual(row["memory"]["spaces"], [space])
-            for name, addr, change in (("address", 4096, [1, 0]), ("value", 4096, [1, 2]), ("predicate", 4, [1, 0])):
+            # The binding refuses these two, so they have no reverse direction.
+            for name in ("banked", "predicate"):
+                self.assertEqual((rows[name]["status"], rows[name]["reason"]), ("UNSUPPORTED", "lane-varying input to scalar bank"))
+            for name, addr, change in (("address", 4096, [1, 0]), ("value", 4096, [1, 2]), ("predicate_right", 4, [1, 0])):
                 row = rows[name]
                 self.assertEqual(row["status"], "REFUTED", row)
                 self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})

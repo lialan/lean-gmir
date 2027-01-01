@@ -10,10 +10,12 @@
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/InstrTypes.h"
+#include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/TargetParser/Triple.h"
 #include <array>
 #include <optional>
+#include <set>
 namespace mir {
 // LLT is printed by LLVM in the capture. Preserve the view in both the
 // entry and exit contract so a vector can never alias an independent scalar.
@@ -1798,6 +1800,294 @@ static bool equalFunctions(const Pair &P) {
   return Sides[0] == Sides[1];
 }
 
+// How many values a register of an AMDGPU function has for the wave.
+enum class LaneValues {
+  Unknown, // The register has no bank and no class.
+  One,     // SGPR
+  Each,    // VGPR, AGPR or VCC: each lane has a value.
+  Other    // A class that is not in the table below.
+};
+static LaneValues laneValues(StringRef Name) {
+  if (Name.empty())
+    return LaneValues::Unknown;
+  for (StringRef Prefix : {"SGPR", "SReg_"})
+    if (Name.starts_with(Prefix))
+      return LaneValues::One;
+  for (StringRef Prefix : {"VGPR", "VReg_", "AGPR", "AReg_", "AV_", "VCC"})
+    if (Name.starts_with(Prefix))
+      return LaneValues::Each;
+  return LaneValues::Other;
+}
+
+// The operations that can write a register of the bank SGPR. This list is
+// closed: a new operation is refused until it has a reason here. An entry must
+// have this property: if each register operand has one value for the wave, the
+// result has one value for the wave. So no entry reads the number of the lane,
+// the memory, an event, or a state that can be different in two lanes.
+static bool hasUniformResult(StringRef Name) {
+  static const std::set<StringRef> Names = {
+      // A literal.
+      "G_CONSTANT", "G_FCONSTANT",
+      // No value is known, but the register can hold only one.
+      "G_IMPLICIT_DEF", "G_FREEZE",
+      // The bits of the operands in another order, length or type. An extension
+      // with free bits also writes one value.
+      "COPY", "G_BITCAST", "G_TRUNC", "G_ANYEXT", "G_ZEXT", "G_SEXT",
+      "G_SEXT_INREG", "G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_BUILD_VECTOR",
+      "G_BUILD_VECTOR_TRUNC", "G_CONCAT_VECTORS", "G_INSERT_VECTOR_ELT",
+      "G_EXTRACT_VECTOR_ELT", "G_INTTOPTR",
+      // The value of the operand, or poison if the value does not have the
+      // stated property.
+      "G_ASSERT_ALIGN", "G_ASSERT_SEXT", "G_ASSERT_ZEXT",
+      // One of two operands. The condition is an operand too.
+      "G_SELECT",
+      // Integer arithmetic.
+      "G_ADD", "G_SUB", "G_MUL", "G_UMULH", "G_UADDSAT", "G_USUBSAT",
+      "G_SADDSAT", "G_SSUBSAT", "G_BSWAP", "G_PTR_ADD", "G_UADDO", "G_UADDE",
+      "G_USUBO", "G_USUBE", "G_AND", "G_OR", "G_XOR", "G_SHL", "G_LSHR",
+      "G_ASHR", "G_ICMP", "G_SMIN", "G_SMAX", "G_UMIN", "G_UMAX", "G_CTPOP",
+      "G_ABS", "G_FSHR", "G_CTLZ", "G_CTTZ", "G_CTLZ_ZERO_POISON",
+      "G_CTTZ_ZERO_POISON",
+      // These two change only the sign bit. They read no state of the wave and
+      // raise no exception.
+      "G_FNEG", "G_FABS",
+      // The low byte as an f32. Each such value is exact and normal or zero, so
+      // the operation does not read the rounding mode or the denormal mode.
+      "G_AMDGPU_CVT_F32_UBYTE0",
+      // Reads the operands and MODE. MODE has one value for a wave. A claim has
+      // the denormal mode of the function, which must be equal on both sides,
+      // and the default rounding mode.
+      "G_FPEXT", "G_FCANONICALIZE", "G_FCMP", "G_FSQRT", "G_FCEIL", "G_FFLOOR",
+      "G_INTRINSIC_TRUNC", "G_FMA", "G_FMAD", "G_FMINNUM_IEEE",
+      "G_FMAXNUM_IEEE",
+      // A field of the first operand. S_BFE_I32 and S_BFE_U32 also write SCC.
+      "G_SBFX", "G_UBFX", "S_BFE_I32", "S_BFE_U32"};
+  return Names.count(Name);
+}
+
+// A literal is equal in all lanes, also in a register without a bank. The
+// legalizer makes such a register in a function that has banks. Return the
+// registers that have one definition, and this definition is a literal. A
+// register without a bank that has another definition, for example a COPY of a
+// literal, can be different in each lane.
+static std::set<int64_t> findLiterals(const O &Facts) {
+  std::map<int64_t, unsigned> Definitions;
+  std::set<int64_t> Literals;
+  for (const auto &Row : array(Facts, "mi")) {
+    const auto &MI = obj(Row);
+    auto Name = str(MI, "mnemonic");
+    for (const auto &Arg : array(MI, "operands")) {
+      const auto &Op = obj(Arg);
+      auto Reg = Op.getInteger("vreg");
+      if (!Reg || !Op.get("def") || !flag(Op, "def"))
+        continue;
+      ++Definitions[*Reg];
+      if (Name == "G_CONSTANT" || Name == "G_FCONSTANT")
+        Literals.insert(*Reg);
+    }
+  }
+  for (auto [Reg, Count] : Definitions)
+    if (Count != 1)
+      Literals.erase(Reg);
+  return Literals;
+}
+
+// The operations that read a value of another lane. The operand can be
+// different in each lane. project() makes the claim and has these conditions:
+// llvm.amdgcn.readfirstlane and llvm.amdgcn.readlane need the model of the
+// wave, which takes the value of the lane that the instruction selects. The
+// selector of readlane must be a COPY of a physical SGPR. The two other
+// operations need an operand in the set Uniform. No other intrinsic can write
+// an SGPR.
+static bool readsLane(StringRef Name, const A &Operands) {
+  return Name == "G_AMDGPU_READANYLANE" || Name == "G_AMDGPU_COPY_SCC_VCC" ||
+         (Name == "G_INTRINSIC_CONVERGENT" &&
+          llvm::any_of(Operands, [](const V &Op) {
+            auto ID = obj(Op).getInteger("intrinsicID");
+            return ID == Intrinsic::amdgcn_readfirstlane ||
+                   ID == Intrinsic::amdgcn_readlane;
+          }));
+}
+
+// The number of the operand with the address of a memory operand. The list has
+// each operation that a model of the memory accepts: such a model has only
+// G_LOAD and G_STORE, and the expansion makes them from the other operations.
+// It also has the operations of Opaque.cpp with one address operand.
+// There is no result for an operation that is not in this list, for example an
+// intrinsic. A claim can have it only as an event without a meaning: it is
+// equal on both sides, and the claim says nothing about its address.
+static std::optional<unsigned> addressOperand(StringRef Name, unsigned Access) {
+  if (Name == "G_MEMCPY" || Name == "G_MEMCPY_INLINE" || Name == "G_MEMMOVE")
+    return Access;
+  if (Access)
+    return std::nullopt;
+  if (Name == "G_MEMSET" || Name == "G_MEMSET_INLINE" || Name == "G_BZERO" ||
+      Name == "G_PREFETCH" || Name == "G_VASTART")
+    return 0;
+  if (Name == "G_LOAD" || Name == "G_SEXTLOAD" || Name == "G_ZEXTLOAD" ||
+      Name == "G_STORE" || Name == "G_ATOMIC_CMPXCHG" || Name == "G_VAARG" ||
+      Name.starts_with("G_ATOMICRMW_"))
+    return 1;
+  if (Name == "G_ATOMIC_CMPXCHG_WITH_SUCCESS" || Name == "G_INDEXED_LOAD" ||
+      Name == "G_INDEXED_SEXTLOAD" || Name == "G_INDEXED_ZEXTLOAD" ||
+      Name == "G_INDEXED_STORE")
+    return 2;
+  return std::nullopt;
+}
+
+// The type of the address register names an address space, and the memory
+// operand also names one. The type decides which memory the instruction
+// accesses, and most models read the memory operand. So a claim needs equal
+// address spaces. The verifier of LLVM has this rule only for the block
+// operations. One real pass does not keep the two equal: the legalizer makes a
+// pointer of the space 6 a pointer of the space 4. No model has the space 6.
+// Return the first instruction of an AMDGPU function that does not obey the
+// rule.
+static std::optional<std::pair<unsigned, std::string>>
+findSpaceError(const O &Facts) {
+  if (!Triple(str(Facts, "triple")).isAMDGCN())
+    return std::nullopt;
+  std::map<int64_t, unsigned> Spaces;
+  for (const auto &Item : array(Facts, "vregs")) {
+    const auto &Reg = obj(Item);
+    unsigned Space;
+    if (const auto *Pointer = Reg.getObject("pointer")) {
+      if (!Pointer->get("lanes"))
+        Spaces.emplace(num(Reg, "vreg"), num(*Pointer, "addressSpace"));
+    } else if (auto Type = Reg.getString("llt").value_or("");
+               Type.consume_front("p") && !Type.getAsInteger(10, Space)) {
+      // A capture of an older tool has only the type.
+      Spaces.emplace(num(Reg, "vreg"), Space);
+    }
+  }
+  for (auto [I, Row] : llvm::enumerate(array(Facts, "mi"))) {
+    const auto &MI = obj(Row);
+    const auto &Operands = array(MI, "operands");
+    auto Name = str(MI, "mnemonic");
+    for (auto [K, Mem] : llvm::enumerate(array(MI, "memory"))) {
+      auto Index = addressOperand(Name, K);
+      if (!Index)
+        continue;
+      std::optional<int64_t> Reg;
+      if (*Index < Operands.size())
+        Reg = obj(Operands[*Index]).getInteger("vreg");
+      auto Space = Reg ? Spaces.find(*Reg) : Spaces.end();
+      if (Space == Spaces.end())
+        return std::pair(unsigned(I),
+                         "no address register of a known type for " + Name);
+      if (Space->second != num(obj(Mem), "addressSpace"))
+        return std::pair(
+            unsigned(I),
+            std::string("the memory operand and the pointer name different "
+                        "address spaces"));
+    }
+  }
+  return std::nullopt;
+}
+
+// The claim about an AMDGPU function is about one lane. A register of the bank
+// SGPR has one value for the wave. So an instruction can write such a register
+// only if its operation is in the list above and each register that it reads
+// also has one value for the wave: it has the bank SGPR, or it has no bank and
+// its one definition is a literal. Check the instructions of the capture: the
+// steps before project() can remove a register or give it another bank. The
+// registers decide if the rule applies, and not a property of the function: a
+// register can have a bank or a class before the bank selection. Return the
+// first instruction that does not obey the rule.
+//
+// CommonContext is true for a claim of bindStoreContext(). The loads of this
+// claim are in an equal prefix of the two functions, and the claim is about
+// each value that the prefix can give. So it assumes nothing about a store of
+// another lane or another thread before or after a load. The functions have
+// only one store, after all loads. Two operations can write an SGPR there:
+// - G_LOAD, if the address has one value for the wave and the memory is equal
+//   for all lanes. This is so for the address spaces 1 (global) and 4
+//   (constant). Each lane has its own memory in the address space 5 (private),
+//   and a flat address (0) can be private. The type of the address register
+//   and the memory operand must name the same space.
+// - G_FMUL. Its result is a function of the operands and the register MODE, and
+//   the wave has one register MODE. It is not in the list above, because no
+//   function of another model needs it there.
+static std::optional<std::pair<unsigned, std::string>>
+findLaneError(const O &Facts, bool CommonContext) {
+  auto Properties = str(Facts, "properties");
+  StringRef Props(Properties);
+  // bindSelected() has the model of selected instructions. It reads the
+  // register classes, and it has only VGPRs.
+  if (!Triple(str(Facts, "triple")).isAMDGCN() || Props.contains(", Selected"))
+    return std::nullopt;
+  // After the bank selection, each register has a bank.
+  bool Complete =
+      Props.contains("Legalized") && Props.contains("RegBankSelected");
+  bool Banked = Complete;
+  auto OtherSpace = findSpaceError(Facts);
+  std::map<int64_t, std::string> Banks;
+  for (const auto &Item : array(Facts, "vregs")) {
+    const auto &Reg = obj(Item);
+    auto Bank = Reg.getString("bank").value_or("");
+    if (Bank.empty())
+      Bank = Reg.getString("class").value_or("");
+    Banked |= !Bank.empty();
+    Banks.emplace(num(Reg, "vreg"), Bank.str());
+  }
+  auto Literals = findLiterals(Facts);
+  for (auto [I, Row] : llvm::enumerate(array(Facts, "mi"))) {
+    const auto &MI = obj(Row);
+    auto Name = str(MI, "mnemonic");
+    const auto &Operands = array(MI, "operands");
+    bool ReadsLane = readsLane(Name, Operands);
+    bool NeedsBanks = ReadsLane && Name != "G_INTRINSIC_CONVERGENT";
+    if (flag(MI, "debug") || (!Banked && !NeedsBanks))
+      continue;
+    bool Scalar = false, Varying = false;
+    for (auto [K, Arg] : llvm::enumerate(Operands)) {
+      const auto &Op = obj(Arg);
+      if (auto Called = Op.getString("intrinsic"))
+        Name = Called->str();
+      if (!Op.get("def"))
+        continue;
+      auto Reg = Op.getInteger("vreg");
+      auto Values = laneValues(Reg ? StringRef(Banks[*Reg])
+                                   : Op.getString("phys").value_or(""));
+      if (Values == LaneValues::Unknown && (Complete || NeedsBanks))
+        return std::pair(unsigned(I), std::string("missing register bank"));
+      if (flag(Op, "def"))
+        Scalar |= Values == LaneValues::One || Values == LaneValues::Other;
+      // The source of a lane read can be different in each lane. The next
+      // operand of llvm.amdgcn.readlane selects the lane.
+      else if (!ReadsLane || K > 2)
+        Varying |=
+            Values != LaneValues::One &&
+            !(Values == LaneValues::Unknown && Reg && Literals.count(*Reg));
+    }
+    if (!Scalar)
+      continue;
+    auto Error = [Index = unsigned(I)](const Twine &Why) {
+      return std::pair(Index, Why.str());
+    };
+    if (num(MI, "mmoCount") || flag(MI, "load") || flag(MI, "store")) {
+      bool Shared = llvm::all_of(array(MI, "memory"), [](const V &Mem) {
+        auto Space = obj(Mem).getInteger("addressSpace");
+        return Space == 1 || Space == 4;
+      });
+      if (CommonContext && Name == "G_LOAD" && !flag(MI, "store") && !Varying &&
+          num(MI, "mmoCount") == 1 && array(MI, "memory").size() == 1 &&
+          Shared && !OtherSpace)
+        continue;
+      return Error("SGPR result of a memory access");
+    }
+    if (Varying)
+      return Error("lane-varying input to scalar bank");
+    if (ReadsLane)
+      continue;
+    if (!hasUniformResult(Name) && !(CommonContext && Name == "G_FMUL"))
+      return Error("SGPR result of an operation that is not known to be "
+                   "uniform: " +
+                   Name);
+  }
+  return std::nullopt;
+}
+
 static bool isBound(const V &Binding) {
   auto Kind = str(obj(Binding), "kind");
   return Kind != "UNSUPPORTED" && Kind != "UNKNOWN" && Kind != "NO_GMIR_CHANGE";
@@ -1840,6 +2130,26 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
   auto Binding = Bind(false, false, Location);
   if (!isBound(Binding))
     return Binding;
+  const auto *Memory = obj(Binding).getObject("memory");
+  bool CommonContext = Memory && Memory->getString("model") == "common-context";
+  for (bool New : {false, true})
+    if (auto Error = findLaneError(object(obj(New ? P.now : P.old), "facts"),
+                                   CommonContext)) {
+      Locate(New, Error->first);
+      return O{{"kind", "UNSUPPORTED"}, {"reason", Error->second}};
+    }
+  // One model has no address space: both functions start with the same volatile
+  // load from the same unspecified address, and the claim is about each value
+  // that this load can give. LLVM's tests have it with a memory operand that
+  // does not name the space of the pointer.
+  bool SameRead = Memory && Memory->getString("model") == "volatile-fp-choice";
+  for (bool New : {false, true})
+    if (auto Error = SameRead ? std::nullopt
+                              : findSpaceError(object(obj(New ? P.now : P.old),
+                                                      "facts"))) {
+      Locate(New, Error->first);
+      return O{{"kind", "UNSUPPORTED"}, {"reason", Error->second}};
+    }
   // bindRegisterBytes counts the uses of each byte.
   if (const auto *Dag = obj(Binding).getObject("dag"))
     if (Dag->getString("model") == "registerBytes")
