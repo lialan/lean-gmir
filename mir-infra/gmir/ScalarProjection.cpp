@@ -245,11 +245,6 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
            (Object.getAsObject() &&
             Object.getAsObject()->getString("kind") == "ir");
   };
-  // A wide GPU tuple is one scalar, including its poison state. Only
-  // copies and splits can exceed the ordinary scalar decoder's budget.
-  bool TupleOnly = gpu && llvm::all_of(g.nodes, [](const auto &N) {
-                     return N.op == "COPY" || N.op == "G_UNMERGE_VALUES";
-                   });
   auto Properties = str(f, "properties");
   bool Banked = gpu && StringRef(Properties).contains("Legalized") &&
                 StringRef(Properties).contains("RegBankSelected");
@@ -354,7 +349,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
       IEEERegisters.insert(num(o, "vreg"));
     if (Element == "bf16")
       BFloatRegisters.insert(num(o, "vreg"));
-    auto Shape = integerShape(l.value_or(""), TupleOnly ? 1024 : 256);
+    auto Shape = integerShape(l.value_or(""), gpu ? WideScalarLimit : 256);
     // A virtual VCC condition represents one bit per execution lane.
     // Physical wave masks are outside the lane-local model.
     bool Predicate = gpu && o.getString("bank") == "VCC" &&
@@ -425,7 +420,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
   for (auto &Reg : live) {
     auto Shape = EntryViews.count(Reg) ? EntryViews.at(Reg)
                                        : IntegerShape{1, regWidth(Reg)};
-    if (Shape.Width > 256 && (!TupleOnly || !EntryViews.count(Reg)))
+    if (Shape.Width > 256 && !EntryViews.count(Reg))
       return fail("untyped wide tuple");
     for (unsigned K = 0; K < Shape.Count; ++K) {
       auto Name = Shape.location(Reg, K);

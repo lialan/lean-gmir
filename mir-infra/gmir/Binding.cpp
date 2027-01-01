@@ -691,6 +691,17 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
         OldFreezes && NewFreeze && !Before && !After && NewFreezes <= 32;
     CanPairSites =
         !PairSites && !Vector && !Effects.AnyExt && (Picks || Freezes);
+    if (PairSites && Picks && llvm::count_if(old.nodes, IsSite) == 1 &&
+        llvm::count_if(now.nodes, IsSite) == 1) {
+      // The source takes the only choice of the target. The widths can be
+      // different.
+      const auto &Pick =
+          obj(array(now.mi(Dst - now.nodes.begin()), "operands").front());
+      const auto &Attrs = arr(now.RegisterAttrs.at(num(Pick, "vreg")));
+      auto Type = Attrs[0].getAsString().value_or("");
+      unsigned Width = pointerWidth(Type, str(h, "layout"));
+      s.WidePick = Width ? Width : integerShape(Type, WideScalarLimit).Width;
+    }
     if (OldFreezes) {
       // Use the deterministic target word for a single returned freeze.
       // Keep the common-tail cut when both sides still have a freeze.

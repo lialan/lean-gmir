@@ -26,9 +26,10 @@ elab "gmir% " input:str : term => quoteRule decode input.getString
 
 /-- Program cuts may expand a shared carry chain under multiple selects. Allow up to
     1024 terms per expression within the same 4096-term total. A choice plan can
-    have 32 entry lanes plus 32 target choices. Worker limits are unchanged. -/
+    have 32 entry lanes plus 32 target choices. The width limit is WideScalarLimit of
+    mir-infra/gmir/Binding.h. Worker limits are unchanged. -/
 elab "gmirProgram% " input:str : term =>
-  quoteRule (decodeBounded 64 256 1024 (instructionBounded 1024)) input.getString
+  quoteRule (decodeBounded 64 256 2048 (instructionBounded 1024)) input.getString
 
 namespace GMIR
 

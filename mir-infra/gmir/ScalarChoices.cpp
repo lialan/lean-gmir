@@ -27,9 +27,8 @@ bool Scalar::projectChoice(bool old, bool Pick, StringRef Op, const A &Operands,
     if (Coined || SourcePick)
       Choices.push_back(CoinWidth);
     if (CoinWidth != W) {
-      if (CoinWidth < W)
-        return fail("narrow target choice");
-      Coin = appendScalar(nodes, "G_TRUNC", A{W}, A{Coin});
+      Coin = appendScalar(nodes, CoinWidth < W ? "G_ZEXT" : "G_TRUNC", A{W},
+                          A{Coin});
     }
     if (Pick) {
       if (Coined || SourcePick)
