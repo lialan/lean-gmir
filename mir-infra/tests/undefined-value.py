@@ -11,7 +11,7 @@ import sys
 
 gm = ".lake/build/bin/gmir"
 generic, selected, rewrites = Path("undefined-generic"), Path("undefined-selected"), Path("undefined-rewrites")
-interface = Path("undefined-interface")
+interface, waves = Path("undefined-interface"), Path("undefined-waves")
 aarch64, amdgpu = Path("undefined-aarch64"), Path("undefined-amdgpu")
 P, R, N, S = "PROVED", "REFUTED", "UNKNOWN", "UNSUPPORTED"
 HEAD = """--- |
@@ -259,6 +259,10 @@ CASES = {
     # Two uses of the high bits can read other values.
     "extend_twice": (*extended(), N, P),
     "extend_shifted": (*extended("%t:_(i32) = G_CONSTANT i32 3", "%a:_(i32) = G_SHL %e, %t", value="%a"), N, P),
+    # AMDGPU extends the constant amount of a 16-bit shift. This shift moves high bits into the low half. widen-sat.py has the
+    # right pairs.
+    "extend_amount": (*extended("%k:_(i16) = G_CONSTANT i16 9", "%t:_(i32) = G_ZEXT %k(i16)", "%a:_(i32) = G_LSHR %e, %t(i32)", MASK,
+                                "%v:_(i32) = G_AND %a, %m", value="%v"), N, P),
     "extend_vector": (*doubled("%b:_(<2 x i16>) = G_TRUNC %n", f"%a:_({V}) = G_ANYEXT %b"), N, N),
     # One value for both results is one of the results of two values. LLVM can give two uses of the old side two values, so
     # the reverse direction has no counterexample.
@@ -407,6 +411,30 @@ def untyped(cases, new):
     return text
 
 
+# A lane read moves each bit one time, so only the other instructions decide: two uses of its result, or the old value of the
+# high bits. wave-copy.py has the pairs with one use.
+READ = "%{}:sgpr(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.{}), {}"
+WIDE = ["%x:vgpr(i32) = COPY $vgpr0", "%h:vgpr(i16) = G_TRUNC %x(i32)", "%e:vgpr(i32) = G_ANYEXT %h(i16)"]
+LANE = "%i:sgpr(i32) = COPY $sgpr1"
+WAVES = {
+    "read_twice": (["%z:vgpr(i32) = G_CONSTANT i32 0", READ.format("r", "readfirstlane", "%z(i32)")],
+                   [*WIDE, READ.format("s", "readfirstlane", "%e(i32)"), "%r:sgpr(i32) = G_XOR %s, %s"], (N, None)),
+    "read_first": ([WIDE[0], READ.format("r", "readfirstlane", "%x(i32)")], [*WIDE, READ.format("r", "readfirstlane", "%e(i32)")], R),
+    "read_indexed": ([WIDE[0], LANE, READ.format("r", "readlane", "%x(i32), %i(i32)")],
+                     [WIDE[0], LANE, *WIDE[1:], READ.format("r", "readlane", "%e(i32), %i(i32)")], R),
+}
+
+
+def wave(side):
+    text = HEAD + "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in WAVES)
+    text += '  attributes #0 = { "target-cpu"="gfx1100" }\n...\n'
+    for name, case in WAVES.items():
+        body = ["liveins: $vgpr0, $sgpr1", *case[side], "$sgpr0 = COPY %r(i32)", "SI_RETURN_TO_EPILOG implicit $sgpr0"]
+        text += (f"---\nname: {name}\nlegalized: true\nregBankSelected: true\nbody: |\n  bb.0:\n"
+                 + "".join(f"    {line}\n" for line in body) + "...\n")
+    return text
+
+
 def run(*args, code):
     result = subprocess.run([gm, *args], capture_output=True, text=True)
     assert result.returncode == code, (args, result.returncode, result.stdout[:3000], result.stderr[:3000])
@@ -499,6 +527,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     check_interface()
     check(generic, [module(side) for side in (0, 1)], {name: case[2:] for name, case in CASES.items()})
     check(selected, [selection(new) for new in (False, True)], {name: case[3] for name, case in BYTES.items()}, "--forward")
+    check(waves, [wave(side) for side in (0, 1)], {name: case[2] for name, case in WAVES.items()}, "--forward")
     for out, cases in ((aarch64, AARCH64), (amdgpu, AMDGPU)):
         rows = check(out, [untyped(cases, new) for new in (False, True)], {name: case[2] for name, case in cases.items()}, "--forward")
         assert cases is AMDGPU or rows["transfer"]["valueSlice"]["status"] == P, rows["transfer"]
@@ -511,5 +540,5 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         found = row.get("forward", row)["status"], row.get("reverse", {}).get("status")
         assert found == case[2:], (name, row)
 if __name__ == "__main__" and sys.argv[1] == "replay":
-    for evidence in (generic, selected, aarch64, amdgpu, interface, rewrites):
+    for evidence in (generic, selected, waves, aarch64, amdgpu, interface, rewrites):
         assert run("replay", "--strict", "--evidence", evidence, code=0)["status"] == "ACCEPTED", evidence

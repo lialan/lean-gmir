@@ -41,6 +41,7 @@ def check():
         (mask, "%elt, %i", "%elt, i32 0"),
         (slide, "%lo, %m", "%hi, %m"), (slide, "i32 2", "i32 1"),
         (slide, "%vl:_(i32) = G_ADD", "%vl:_(i32) = nuw G_ADD"),
+        (slide, "%vl:_(i32) = G_ADD %i, i32 1", "%vl:_(i32) = G_IMPLICIT_DEF"),
         (slide, "%tmp, %i", "%tmp, i32 0"), (slide, "G_SPLAT_VECTOR i1 1", "G_SPLAT_VECTOR i1 0"),
         (active, "%vl, i32 2", "%vl, 1"), (active, "G_VMSET_VL %vl", "G_VMSET_VL %i"),
         (zero, "%a, %a", "%words, %a"),

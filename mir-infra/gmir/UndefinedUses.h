@@ -64,6 +64,8 @@ struct UndefinedUses {
     std::optional<APInt> Constant;
     // The number of a G_SEXT_INREG.
     std::optional<unsigned> Immediate;
+    // The LLVM number of an intrinsic.
+    unsigned Intrinsic = 0;
     // Only these low bits of each lane of the first result have a value:
     // G_ANYEXT, and a G_LOAD or G_INDEXED_LOAD of a smaller type
     // (GenericOpcode, G_LOAD: "the high bits are undefined"). The second result
@@ -85,6 +87,8 @@ struct UndefinedUses {
         if (auto Imm = obj(Arg).getString("imm");
             Imm && Op == "G_SEXT_INREG" && !Imm->getAsInteger(10, Number))
           Immediate = Number;
+        if (auto ID = obj(Arg).getInteger("intrinsicID"))
+          Intrinsic = *ID;
       }
     }
   };
@@ -133,6 +137,12 @@ struct UndefinedUses {
   bool joins(const Row &R) const;
   // Each bit of the result is the same bit of each operand.
   bool keepsBits(const Row &R) const;
+  // Each bit of the result is the same bit of the first operand, in one active
+  // lane of the wave.
+  bool readsLane(const Row &R, const BitSets &Sets) const;
+  // A masked slide. Each lane of the vector operands and the scalar go to at
+  // most one lane of the result.
+  bool slides(const Row &R, const BitSets &Sets) const;
   // The register operands have the lanes of the result.
   bool sameLanes(const Row &R) const;
   static APInt lane(const APInt &Bits, unsigned Width, unsigned K) {

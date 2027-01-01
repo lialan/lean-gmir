@@ -161,6 +161,8 @@ If neither claim has a proof, the answer is `UNKNOWN`, and the reason names the 
 - Another result of the same instruction also has a use. The results of `G_UNMERGE_VALUES` do not have this condition.
 - The instruction copies one part of an undefined operand to more than one place, for example a `G_SHUFFLE_VECTOR` that repeats a lane
   without a value. The tool has a list of the opcodes that do not copy a part. Each other opcode counts as an instruction that copies.
+  A lane read (`G_AMDGPU_READANYLANE`, `llvm.amdgcn.readfirstlane`, `llvm.amdgcn.readlane`) does not copy, because a claim is about one
+  active lane. A RISC-V slide does not copy if its offset, mask and length have values.
 - LLVM replaces the operation by an undefined value, but the operation cannot give each value: `G_FPTOSI`, `G_FPTOUI`, a pointer cast to
   a larger type, and a shift or a lane read whose undefined operand is always in range.
 - The result is the condition of a branch or the address of an access. This is undefined behavior. So there is no proof if the new side

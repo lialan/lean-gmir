@@ -6,6 +6,8 @@
 #include "UndefinedUses.h"
 #include "Binding.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/IR/IntrinsicsAMDGPU.h"
+#include "llvm/IR/IntrinsicsRISCV.h"
 
 namespace mir {
 // LangRef "Undefined Values": 'an `undef` "variable" can arbitrarily change its
@@ -56,6 +58,20 @@ void UndefinedUses::findConstants() {
       }
       if (At != Result.size())
         continue;
+    } else if ((R.Op == "G_ZEXT" || R.Op == "G_SEXT" || R.Op == "G_TRUNC") &&
+               !R.Flags && R.Uses.size() == 1) {
+      // AMDGPU has no 16-bit SGPR shift, so it extends the amount.
+      const APInt *From = constant(R, 0);
+      auto Source = shape(R.Uses[0]);
+      if (!From || Source.Count != Result.Count ||
+          From->getBitWidth() != Source.size())
+        continue;
+      for (unsigned K = 0; K < Result.Count; ++K) {
+        auto Part = lane(*From, Source.Width, K);
+        Value.insertBits(R.Op == "G_SEXT" ? Part.sextOrTrunc(Result.Width)
+                                          : Part.zextOrTrunc(Result.Width),
+                         K * Result.Width);
+      }
     } else {
       continue;
     }
@@ -97,6 +113,40 @@ bool UndefinedUses::keepsBits(const Row &R) const {
          llvm::all_of(R.Uses, [&](const auto &Use) {
            return shape(Use).known() &&
                   shape(Use).size() == shape(R.Defs[0]).size();
+         });
+}
+
+// LLVM replaces llvm.amdgcn.readfirstlane and llvm.amdgcn.readlane by their
+// operand if it is uniform (AMDGPUInstCombineIntrinsic.cpp). A claim is about
+// one active lane, so the other lanes that get the same value do not count. An
+// undefined selector gives an undefined result.
+bool UndefinedUses::readsLane(const Row &R, const BitSets &Sets) const {
+  bool First = R.Op == "G_AMDGPU_READANYLANE" ||
+               (R.Op == "G_INTRINSIC_CONVERGENT" &&
+                R.Intrinsic == Intrinsic::amdgcn_readfirstlane);
+  bool Indexed = R.Op == "G_INTRINSIC_CONVERGENT" &&
+                 R.Intrinsic == Intrinsic::amdgcn_readlane;
+  if ((!First && !Indexed) || R.Defs.size() != 1 ||
+      R.Uses.size() > (Indexed ? 2 : 1) || R.Uses.empty() || R.Flags)
+    return false;
+  auto Result = shape(R.Defs[0]), Source = shape(R.Uses[0]);
+  return Result.known() && Source.known() && Result.size() == Source.size() &&
+         (R.Uses.size() == 1 || bits(Sets, R.Uses[1]).isZero());
+}
+
+// The first operands are the passthru, the source and, for slide1down, the
+// scalar. An undefined offset or length changes many lanes together, so no
+// other operand can depend.
+bool UndefinedUses::slides(const Row &R, const BitSets &Sets) const {
+  bool Up = R.Op == "G_VSLIDEUP_VL";
+  if (!Up && R.Op != "G_VSLIDE1DOWN_VL" &&
+      (R.Op != "G_INTRINSIC" ||
+       R.Intrinsic != Intrinsic::riscv_vslide1down_mask))
+    return false;
+  unsigned Moved = Up ? 2 : 3;
+  return R.Uses.size() > Moved &&
+         llvm::all_of(llvm::drop_begin(R.Uses, Moved), [&](const auto &Use) {
+           return bits(Sets, Use).isZero();
          });
 }
 
@@ -157,6 +207,8 @@ APInt UndefinedUses::dependentBits(const Row &R, unsigned D,
       Bits |= Part;
     return Bits;
   }
+  if (readsLane(R, Sets))
+    return In[0];
   auto Source = shape(R.Uses[0]);
   if (R.Op == "G_UNMERGE_VALUES" && Source.known() &&
       Source.size() == Size * R.Defs.size())
@@ -297,6 +349,8 @@ APInt UndefinedUses::readBits(const Row &R, unsigned U,
     return Out[0].extractBits(Size, At);
   }
   if (keepsBits(R) || (R.Op == "G_FREEZE" && Size == Result.size()))
+    return Out[0];
+  if (!U && readsLane(R, {}))
     return Out[0];
   auto Bits = Source.none();
   if (R.Op == "G_UNMERGE_VALUES" && Size == Result.size() * R.Defs.size()) {
@@ -606,9 +660,7 @@ bool UndefinedUses::movesOnce(StringRef Op) {
                                     "G_ZIP1",
                                     "G_ZIP2",
                                     "G_SADDLP",
-                                    "G_UADDLP",
-                                    "G_VSLIDEUP_VL",
-                                    "G_VSLIDE1DOWN_VL"};
+                                    "G_UADDLP"};
   return Names.count(Op);
 }
 
@@ -650,7 +702,7 @@ StringRef UndefinedUses::oneUseDiffers(const Row &R,
       return Limited;
   }
 
-  if (movesOnce(R.Op))
+  if (movesOnce(R.Op) || readsLane(R, Sets) || slides(R, Sets))
     return {};
   auto Source = R.Uses.empty() ? LaneShape() : shape(R.Uses[0]);
   auto DependentLane = [&](unsigned Use, unsigned Lane) {
