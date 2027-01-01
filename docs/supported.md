@@ -1189,7 +1189,7 @@ These opcodes have a full meaning. The three columns are the function path of
 - **`G_AMDGPU_RCP_IFLAG`.** LLVM gives a limit of the error but not the result of the device. So a proof must hold for each
   result in the limit, and two instructions with one operand can have different results. If the operand or its reciprocal
   can be denormal, or if the operand is negative, zero or not finite, each result is possible. The report has the field
-  `approximate`. There is no counterexample, so a wrong lowering is `UNKNOWN`. The lowering of a 32-bit `G_UDIV` or
+  `approximate`. There is no counterexample, so a wrong lowering is `UNKNOWN`. The lowering of a `G_UDIV` or
   `G_UREM` is `UNKNOWN` too. With the opcode on the old side, or with an instruction flag, the function is `UNSUPPORTED`.
 - **`G_AMDGPU_FMED3`.** For `gfx1250`, a function can have any three operands, but no flag on the instruction.
   An exchange of the first two operands is `PROVED` if one of these two is a constant number. It is `REFUTED` if the three
@@ -1283,8 +1283,8 @@ In a function these limits apply:
 - With `nneg` on `G_UITOFP`, a negative operand gives poison.
 
 On AMDGPU, a function with one of these conversions can also have the integer operations of a lowered conversion or
-division: `G_UMIN`, `G_MUL`, `G_UMULH`, `G_ASHR`, the funnel shifts, the rotates, `G_AMDGPU_FFBH_U32` and
-`G_AMDGPU_FFBL_B32`. They have the same meaning as in an integer function. `G_FLDEXP` is permitted if it has no flag and its
+division: `G_UMIN`, `G_MUL`, `G_UMULH`, `G_ASHR`, `G_UADDO`, `G_UADDE`, `G_USUBO`, `G_USUBE`, the funnel shifts, the
+rotates, `G_AMDGPU_FFBH_U32` and `G_AMDGPU_FFBL_B32`. They have the same meaning as in an integer function. `G_FLDEXP` is permitted if it has no flag and its
 first operand is the result of an integer conversion, because this value is not a NaN. The lowering of a conversion from
 `i64` gets a proof if the operand is a constant. For each other operand the result is `UNKNOWN`, or `REFUTED` if the
 lowering is wrong.
