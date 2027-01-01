@@ -7,6 +7,7 @@
 #include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
+#include "llvm/MC/LaneBitmask.h"
 #include "llvm/Support/AtomicOrdering.h"
 #include "llvm/Support/MathExtras.h"
 #include <array>
@@ -1565,6 +1566,121 @@ struct Expander {
     return true;
   }
 
+  // llvm.amdgcn.workitem.id.*: a field of an input register. The launch gives
+  // no number above `max`. Another number has the value poison here, as in
+  // legalizeWorkitemIDIntrinsic of AMDGPULegalizerInfo.cpp. So the steps are
+  // exact for each word that a launch can give. The register has its entry
+  // value only at the start of the function.
+  static unsigned workitemDimension(const O &MI) {
+    if (str(MI, "mnemonic") != "G_INTRINSIC")
+      return 3;
+    for (const auto &Arg : array(MI, "operands"))
+      if (auto ID = obj(Arg).getInteger("intrinsicID"))
+        return *ID == Intrinsic::amdgcn_workitem_id_x   ? 0
+               : *ID == Intrinsic::amdgcn_workitem_id_y ? 1
+               : *ID == Intrinsic::amdgcn_workitem_id_z ? 2
+                                                        : 3;
+    return 3;
+  }
+  const O *workitemField(unsigned Dim) const {
+    const auto *GPU = Facts.getObject("amdgpu");
+    const auto *IDs = GPU ? GPU->getArray("workitemIDs") : nullptr;
+    return IDs && IDs->size() == 3 ? (*IDs)[Dim].getAsObject() : nullptr;
+  }
+  // The binding has a rule for the complete field of the dimension x.
+  static bool isWorkitem(const O &Facts, const O &MI) {
+    unsigned Dim = workitemDimension(MI);
+    if (Dim)
+      return Dim < 3;
+    const auto *GPU = Facts.getObject("amdgpu");
+    const auto *X = GPU ? GPU->getObject("workitemX") : nullptr;
+    return X && (num(*X, "mask") != 1023 || num(*X, "max") != 1023);
+  }
+  void readWorkitems() {
+    for (const auto &Row : array(Facts, "mi")) {
+      if (!isWorkitem(Facts, obj(Row)))
+        continue;
+      const auto *Field = workitemField(workitemDimension(obj(Row)));
+      if (!Field || InputWords.count(str(*Field, "reg")))
+        continue;
+      unsigned Word = value("i32");
+      InputWords.emplace(str(*Field, "reg"), Word);
+      emit(TargetOpcode::COPY, "COPY", 0, Word, {});
+      auto Op = reg(Word, false);
+      Op.erase("vreg");
+      Op["phys"] = str(*Field, "reg");
+      Op["units"] = A(array(*Field, "units"));
+      Op["operand"] = 1;
+      Rows.back().getAsObject()->getArray("operands")->push_back(std::move(Op));
+    }
+  }
+  bool workitem(const O &MI) {
+    const auto *Field = workitemField(workitemDimension(MI));
+    if (!Field)
+      return fail("no input register for the number of the workitem");
+    // The launch facts give the number its range.
+    if (field(Facts, "amdgpu") != field(*Other, "amdgpu"))
+      return fail("different launch facts for the number of the workitem");
+    A Kept(array(MI, "operands"));
+    Kept.erase(Kept.begin() + 1);
+    auto Regs = registers(O{{"operands", std::move(Kept)}}, 1);
+    unsigned Mask = num(*Field, "mask"), Max = num(*Field, "max");
+    if (!Regs || Regs->size() != 1 || bits(type(Regs->front())) != 32 ||
+        num(MI, "flags"))
+      return fail("unsupported read of the number of the workitem");
+    // A bound that is not a complete field gives a false counterexample above
+    // it.
+    unsigned Shift, Width;
+    if (!llvm::isShiftedMask_32(Mask, Shift, Width) ||
+        (Mask != ~0u && Width != 10) || !llvm::isMask_32(Max))
+      return fail("unsupported range of the number of the workitem");
+    unsigned Word = InputWords.at(str(*Field, "reg"));
+    if (Shift)
+      Word = binary(TargetOpcode::G_LSHR, "G_LSHR", "i32", Word,
+                    number(32, Shift));
+    if (Mask != ~0u)
+      Word =
+          binary(TargetOpcode::G_AND, "G_AND", "i32", Word, number(32, 1023));
+    unsigned Dst = Regs->front(), Bound = llvm::bit_width(Max);
+    if (Bound >= std::min(Width, 32u)) {
+      emit(TargetOpcode::COPY, "COPY", 0, Dst, Word);
+      return true;
+    }
+    emit(TargetOpcode::G_ASSERT_ZEXT, "G_ASSERT_ZEXT", 0, Dst, Word);
+    Rows.back()
+        .getAsObject()
+        ->getArray("operands")
+        ->push_back(O{{"kind", unsigned(MachineOperand::MO_Immediate)},
+                      {"operand", 2},
+                      {"targetFlags", 0},
+                      {"imm", std::to_string(Bound)}});
+    return true;
+  }
+
+  // llvm.amdgcn.wavefrontsize: legalizeIntrinsic of AMDGPULegalizerInfo.cpp
+  // gives the constant of the subtarget, and the facts have the same one.
+  static bool isWaveSize(const O &MI) {
+    if (str(MI, "mnemonic") != "G_INTRINSIC")
+      return false;
+    return llvm::any_of(array(MI, "operands"), [](const V &Arg) {
+      return obj(Arg).getInteger("intrinsicID") ==
+             Intrinsic::amdgcn_wavefrontsize;
+    });
+  }
+  bool waveSize(const O &MI) {
+    const auto *GPU = Facts.getObject("amdgpu");
+    unsigned Size = GPU ? num(*GPU, "waveSize") : 0;
+    A Kept(array(MI, "operands"));
+    Kept.erase(Kept.begin() + 1);
+    auto Regs = registers(O{{"operands", std::move(Kept)}}, 1);
+    if (!Regs || Regs->size() != 1 || bits(type(Regs->front())) != 32 ||
+        num(MI, "flags") || (Size != 32 && Size != 64) ||
+        field(Facts, "amdgpu") != field(*Other, "amdgpu"))
+      return fail("unsupported read of the wave size");
+    emit(TargetOpcode::COPY, "COPY", 0, Regs->front(), number(32, Size));
+    return true;
+  }
+
   // The generations whose instruction has a model in rocjitsu. The
   // instructions of older ones are different. For example V_FRACT of SI and CI
   // "mishandles infinities, may return 1.0" (IntrinsicsAMDGPU.td).
@@ -2482,7 +2598,9 @@ struct Expander {
     return true;
   }
 
+  std::map<std::string, unsigned> InputWords;
   bool run(bool Unordered) {
+    readWorkitems();
     for (const auto &Row : array(Facts, "mi")) {
       const auto &MI = obj(Row);
       auto Name = str(MI, "mnemonic");
@@ -2500,6 +2618,10 @@ struct Expander {
         Done = modf(MI);
       else if (exactIntrinsic(MI))
         Done = intrinsic(MI);
+      else if (isWorkitem(Facts, MI))
+        Done = workitem(MI);
+      else if (isWaveSize(MI))
+        Done = waveSize(MI);
       else if (Wide) {
         unsigned Dst = registers(MI, 1)->front();
         bool Same = bits(type(Dst)) == bits(type(Source));
@@ -3295,6 +3417,19 @@ struct Expander {
     O Result = Facts;
     Result["mi"] = std::move(Rows);
     Result["vregs"] = std::move(Regs);
+    // The function information names these inputs. The list of the live-ins has
+    // such a register only after the legalizer reads it.
+    if (!InputWords.empty()) {
+      auto &Live =
+          *(*Result.getArray("blocks"))[0].getAsObject()->getArray("live");
+      for (const auto &[Name, Word] : InputWords)
+        if (llvm::none_of(Live, [&, &Name = Name](const V &Input) {
+              return str(obj(Input), "reg") == Name;
+            }))
+          Live.push_back(
+              O{{"reg", Name},
+                {"lanes", utostr(LaneBitmask::getAll().getAsInteger())}});
+    }
     return Result;
   }
 };
@@ -3704,7 +3839,10 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
         Inline[Side] = true;
       else
         Straight |= isIndexed(Name) || isBlock(Name);
-      Intrinsics |= exactIntrinsic(obj(Row)) != 0;
+      Intrinsics |= exactIntrinsic(obj(Row)) ||
+                    Expander::isWaveSize(obj(Row)) ||
+                    Expander::isWorkitem(object(obj(*Endpoints[Side]), "facts"),
+                                         obj(Row));
       Any |= Name == "G_FMODF" || Intrinsics || isSequential(Name) || Straight;
       if (!isUnorderedExtreme(Name))
         continue;

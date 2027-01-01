@@ -1,5 +1,5 @@
-"""Check the exact intrinsics of AMDGPU that have steps in generic opcodes: fract, fmul.legacy, div.scale, div.fmas
-and div.fixup."""
+"""Check the exact intrinsics of AMDGPU that have steps in generic opcodes: fract, fmul.legacy, div.scale, div.fmas,
+div.fixup, workitem.id and wavefrontsize."""
 import json
 from pathlib import Path
 import re
@@ -112,6 +112,36 @@ def division():
     yield "fixup_poison", [*zero, "%r:_(f32) = G_FDIV %z, %o"], [*zero, *poison, intrinsic("div.fixup", "%p", "%o", "%z")], REFUTED, "f32"
 
 
+def workitem():
+    """The packed form has three fields of 10 bits in $vgpr31. The unpacked form has one register for each number."""
+    def shifted(amount, mask):
+        return ["%w:_(i32) = COPY $vgpr31", f"%k:_(i32) = G_CONSTANT i32 {amount}", "%s:_(i32) = G_LSHR %w, %k(i32)",
+                f"%m:_(i32) = G_CONSTANT i32 {mask}", "%r:_(i32) = G_AND %s, %m"]
+
+    for dim, amount in (("y", 10), ("z", 20)):
+        real = [f"%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.{dim})"]
+        yield f"workitem_{dim}_packed", real, shifted(amount, 1023), PROVED, "i32"
+        yield f"workitem_{dim}_back", shifted(amount, 1023), real, PROVED, "i32"
+        yield f"workitem_{dim}_field", real, shifted(amount - 1, 1023), REFUTED, "i32"
+    yield "workitem_y_narrow", ["%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.y)"], shifted(10, 511), REFUTED, "i32"
+
+
+def wave():
+    """The attribute of the CPU gives waves of 32 lanes."""
+    for size, want in ((32, PROVED), (64, REFUTED)):
+        yield f"wave_{size}", ["%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.wavefrontsize)"], [constant("r", size, "i32")], want, "i32"
+
+
+def launches():
+    """The launch permits 256, 8 and 4 workitems in the three dimensions. The attribute has no meaning in the proof, so a
+    wrong change is not PROVED, and it can be UNKNOWN."""
+    for dim, reg, bound in (("x", "$vgpr0", 8), ("y", "$vgpr1", 3), ("z", "$vgpr2", 2)):
+        real = [f"%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.{dim})"]
+        for name, width in (("exact", bound), ("short", bound - 1)):
+            yield (f"launch_{dim}_{name}", real, [f"%w:_(i32) = COPY {reg}", f"%r:_(i32) = G_ASSERT_ZEXT %w, {width}"],
+                   "i32", name == "exact")
+
+
 def scaled():
     """The scaled sum of div.fmas is not G_FMA. The search for a counterexample does not have the scaled sum."""
     for entry, ty in ((SINGLE, "f32"), (DOUBLE, "f64")):
@@ -119,11 +149,11 @@ def scaled():
 
 
 def weak():
-    return [*scaled()]
+    return [*launches(), *scaled()]
 
 
 def pairs():
-    return {name: row for name, *row in (*fract(), *legacy(), *flags(), *division())}
+    return {name: row for name, *row in (*fract(), *legacy(), *flags(), *division(), *workitem(), *wave())}
 
 
 def gaps():
