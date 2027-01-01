@@ -55,6 +55,30 @@ def conversions():
     yield "wide_same", [*WIDE, *normalized()], [*WIDE, "%u:_(i64) = COPY %x(i64)", *normalized()], PROVED, "f32"
 
 
+def added(low="G_UADDO", high="G_UADDE", carry="%c"):
+    """LegalizerHelper.cpp, narrowScalarAddSub, with a conversion of the result."""
+    return ["%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %x(i64)", constant("k", -2), constant("m", -1), constant("t", 1, "i1"),
+            f"%l:_(i32), %c:_(i1) = {low} %a, %k", f"%h:_(i32), %d:_(i1) = {high} %b, %m, {carry}", "%r:_(f32) = G_UITOFP %h(i32)"]
+
+
+def carries():
+    # The high word of x - 2, after the addition of the two words of -2.
+    wide = ["%k:_(i64) = G_CONSTANT i64 -2", "%w:_(i64) = G_ADD %x, %k", "%l:_(i32), %h:_(i32) = G_UNMERGE_VALUES %w(i64)",
+            "%r:_(f32) = G_UITOFP %h(i32)"]
+    subtract = {"low": "G_USUBO", "high": "G_USUBE"}
+    yield "carry_same", [*WIDE, *added()], [*WIDE, "%u:_(i64) = COPY %x(i64)", *added()], PROVED, "f32"
+    yield "borrow_same", [*WIDE, *added(**subtract)], [*WIDE, "%u:_(i64) = COPY %x(i64)", *added(**subtract)], PROVED, "f32"
+    for name, options in (("constant", {"carry": "%t"}), ("borrow", subtract)):
+        yield f"carry_{name}", [*WIDE, *wide], [*WIDE, *added(**options)], REFUTED, "f32"
+    # More than 128 operations. The last step of the chain is different in the second function.
+    def chain(last):
+        steps = [f"%l{k + 1}:_(i32), %c{k}:_(i1) = G_UADDO %l{k}, {last if k == 149 else '%hi'}" for k in range(150)]
+        return ["%l0:_(i32), %hi:_(i32) = G_UNMERGE_VALUES %x(i64)", *steps, "%r:_(f32) = G_UITOFP %l150(i32)"]
+    yield "long_same", [*WIDE, *chain("%hi")], [*WIDE, "%u:_(i64) = COPY %x(i64)", *chain("%hi")], PROVED, "f32"
+    yield "long_other", [*WIDE, *chain("%hi")], [*WIDE, *chain("%l0")], REFUTED, "f32"
+    yield "carry_wide", [*WIDE, *wide], [*WIDE, *added()], UNKNOWN, "f32"
+
+
 def divided(convert="G_UITOFP", factor="f0x4F7FFFFE", rounds=2, step=1, rem=False):
     """AMDGPULegalizerInfo.cpp, legalizeUnsignedDIV_REM32Impl."""
     code = [f"%f:_(f32) = {convert} %y(i32)", f"%a:_(f32) = {RCP} %f(f32)", single("c", factor), "%m:_(f32) = G_FMUL %a, %c",
@@ -120,7 +144,7 @@ def run(*args, code):
 
 
 def main():
-    known = {name: (old, new, want, ty[0] if ty else "i32") for name, old, new, want, *ty in (*conversions(), *divisions())}
+    known = {name: (old, new, want, ty[0] if ty else "i32") for name, old, new, want, *ty in (*conversions(), *carries(), *divisions())}
     refused = {name: (old, new, reason, "f32") for name, old, new, reason in gaps()}
     for side, path in enumerate(("division-before.mir", "division-after.mir")):
         Path(path).write_text(module({name: (row[side], row[3]) for name, row in (known | refused).items()}))

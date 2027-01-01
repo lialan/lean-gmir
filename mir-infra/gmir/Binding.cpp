@@ -2889,8 +2889,9 @@ static bool isConversionStep(const Graph &G, const Node &N) {
   if (N.op != "G_FLDEXP")
     return N.op == "G_UMIN" || N.op == "G_MUL" || N.op == "G_UMULH" ||
            N.op == "G_ASHR" || N.op == "G_FSHL" || N.op == "G_FSHR" ||
-           N.op == "G_ROTL" || N.op == "G_ROTR" || isScan(N.op) ||
-           isReciprocal(N.op);
+           N.op == "G_ROTL" || N.op == "G_ROTR" || N.op == "G_UADDO" ||
+           N.op == "G_USUBO" || N.op == "G_UADDE" || N.op == "G_USUBE" ||
+           isScan(N.op) || isReciprocal(N.op);
   // The term keeps the payload of a NaN, and LLVM permits other payloads. The
   // result of an integer conversion is not a NaN.
   return !num(G.mi(&N - G.nodes.data()), "flags") &&
@@ -3652,7 +3653,11 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                     (HasSign(old) || HasSign(now)) && FPCode(old) &&
                     FPCode(now);
   if (s.FPProgram || PackedSign) {
-    if (old.nodes.size() > 128 || now.nodes.size() > 128)
+    // The limit is for the time of a proof and has no effect on the meaning.
+    // The lowering of a division of two 64-bit lanes has more than 300
+    // operations.
+    unsigned Limit = Conversion ? 512 : 128;
+    if (old.nodes.size() > Limit || now.nodes.size() > Limit)
       return gap("floating-point program limit");
     // The scalar projection validates the interface only. Keep every
     // floating-point site in the independently lowered choice programs.
@@ -3661,7 +3666,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     A Programs{program(old, s.ports, left, false, ReadFP, true),
                program(now, s.ports, right, false, ReadFP, true)};
     for (const auto &P : Programs)
-      if (array(obj(P), "insts").size() > 128)
+      if (array(obj(P), "insts").size() > Limit)
         return gap("floating-point lane limit");
     auto Env = fpEnvironment(a, str(P.identity, "fn"), Selection);
     if (!Env || Env != fpEnvironment(b, str(P.identity, "fn"), Selection))
