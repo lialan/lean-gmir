@@ -9,7 +9,6 @@ import unittest
 import region_fixtures as fx
 from gmir_cli import compared
 
-RET = "S_ENDPGM 0, implicit $vgpr0"
 # A shared instruction `s` stands between the two members of the changed fragment on the old side only.
 OLD = "%a = G_AND %x, #255\n%s = G_ADD %x, %y\n%b = G_AND %a, #15\n%r = G_XOR %b, %y"
 NEW = "%b = G_AND %x, #15\n%r = G_XOR %b, %y\n%s = G_ADD %x, %y"
@@ -25,7 +24,8 @@ PLAIN = ("%a = G_AND %x, #255\n%b = G_AND %a, #15\n%r = G_XOR %b, %y\n%s = G_ADD
 
 
 def ended(text, outputs):
-    return [*fx.block(text, outputs), RET]
+    uses = "".join(f", implicit $vgpr{k}" for k, _ in enumerate(outputs.split()))
+    return [*fx.block(text, outputs), "S_ENDPGM 0" + uses]
 
 
 # All four producers are ANDs. The definitions of the masks depend on different entry registers, even across an extra instruction.
