@@ -214,6 +214,7 @@ OUTSIDE = "an access outside of its object in the LLVM IR"
 ANYWHERE = "an access that can be outside of its object in the LLVM IR"
 WORD_OF = "load (i32) from %ir.p"
 NULLED = "an access through a pointer that can be null in the LLVM IR"
+FINE = "!amdgpu.no.fine.grained.memory of an instruction in the LLVM IR"
 CALLED = "a call of a function with a body in this file in the LLVM IR"
 COMPARE = "the tool cannot compare a fact of the LLVM IR between the two sides: "
 KEEPS = "no counterexample in which the old side keeps a fact of the LLVM IR: "
@@ -650,6 +651,19 @@ CASES = {
     "effect_no_order": ("i32", "i32 %x, ptr addrspace(5) %p", "nosync", WRONG, R, None),
     "effect_call": ("i32", "i32 %x", "norecurse", WRONG, N, "norecurse"),
     "different_harmless": ("i32", ["i32 %x", "i32 noundef %x"], ["", "nounwind"], WRONG, R, None),
+    # The caller selects the kind of its memory. The facts say nothing about the address or the bytes.
+    **{f"kind_{x}": ("i32", "i32 %x, ptr addrspace(1) %p", "", WRONG, R, None) for x in ("fine", "remote", "index", "exchange", "load", "new_wrong")},
+    "premise_kind": ("i32", "i32 %x, ptr %p", "", WRONG, R, None),
+    "kind_global": ("i32", "i32 %x", "", WRONG, N, FINE),
+    "kind_private": ("i32", "i32 %x, ptr addrspace(5) %p", "", WRONG, N, FINE),
+    "kind_byref": ("i32", "i32 %x, ptr addrspace(1) byref(i8) %p", "", WRONG, N, FINE),
+    "kind_loaded": ("i32", "i32 %x, ptr addrspace(1) %p", "", WRONG, N, FINE),
+    "kind_new": ("i32", "i32 %x, ptr addrspace(1) %p", "", EQUAL, N, "only the target side has a fact of the LLVM IR that the tool does not use: " + FINE),
+    "kind_both": ("i32", "i32 %x, ptr addrspace(1) %p", "", EQUAL, P, None),
+    # A write can give poison only to a load that can execute after it.
+    **{f"write_{x}": ("i32", "i32 %x, ptr addrspace(5) %p", "", WRONG, *want) for x, want in dict(
+        after=(R, None), next=(R, None), loop_after=(R, None), atomic=(R, None), before=(N, BRANCHED), arm=(N, BRANCHED), loop=(N, BRANCHED),
+        volatile=(N, BRANCHED), atomic_before=(N, "an atomic operation on a value that can be poison or undef in the LLVM IR")).items()},
 }
 
 
@@ -676,7 +690,32 @@ STORE_L, STORE_M = (f"store i32 0, {SPACE} %{x}" for x in "lm")
 EXPECT = "\n    %u = call i1 @llvm.expect.i1(i1 noundef %v, i1 true)"
 SHIFT = "%a = call {}i32 @llvm.sshl.sat.i32(i32 1, i32 {})"
 TRAILING = "%a = call i32 @llvm.cttz.i32(i32 %x, i1 {})"
+FINE_BYTE = "%a = atomicrmw add ptr{} {}, i8 1 seq_cst, align 1, !amdgpu.no.fine.grained.memory !{{}}"
+BYTE_P = f"%b = load i8, {SPACE} %p"
+STORE_P = f"store i8 0, {SPACE} %p"
+TEST_B = "%d = icmp eq i8 %b, 4"
+ENDS_D = "br i1 %d, label %ok, label %no\n  ok:\n    ret i32 %x\n  no:"
 BODIES = {
+    **dict.fromkeys(("kind_fine", "kind_both"), FINE_BYTE.format(" addrspace(1)", "%p")),
+    "kind_remote": FINE_BYTE.format(" addrspace(1)", "%p").replace("fine.grained", "remote"),
+    "kind_index": "%q = getelementptr i8, ptr addrspace(1) %p, i32 %x\n    " + FINE_BYTE.format(" addrspace(1)", "%q"),
+    "kind_exchange": "%a = cmpxchg ptr addrspace(1) %p, i8 1, i8 2 seq_cst seq_cst, align 1, !amdgpu.no.fine.grained.memory !{}",
+    "kind_load": "%a = load i8, ptr addrspace(1) %p, !amdgpu.no.fine.grained.memory !{}",
+    **dict.fromkeys(("kind_new", "kind_new_wrong"), [FINE_BYTE.format(" addrspace(1)", "%p").split(", !")[0], FINE_BYTE.format(" addrspace(1)", "%p")]),
+    "premise_kind": FINE_BYTE.format("", "%p"),
+    "kind_global": FINE_BYTE.format("", "@flat"),
+    "kind_private": FINE_BYTE.format(" addrspace(5)", "%p"),
+    "kind_byref": FINE_BYTE.format(" addrspace(1)", "%p"),
+    "kind_loaded": "%q = load ptr addrspace(1), ptr addrspace(1) %p, align 1\n    " + FINE_BYTE.format(" addrspace(1)", "%q"),
+    "write_after": f"{BYTE_P}\n    {STORE_P}\n    {TEST_B}\n    {POISON.format('%d')}",
+    "write_next": f"{BYTE_P}\n    {TEST_B}\n    {ENDS_D}\n    {STORE_P}",
+    "write_loop_after": f"{BYTE_P}\n    {TEST_B}\n    br label %l\n  l:\n    {STORE_P}\n    br i1 %d, label %l, label %e\n  e:\n    ret i32 %x\n  end:",
+    "write_atomic": f"{BYTE_P}\n    %a = atomicrmw add {SPACE} %p, i8 %b seq_cst, align 1",
+    "write_before": f"{STORE_P}\n    {BYTE_P}\n    {TEST_B}\n    {POISON.format('%d')}",
+    "write_arm": f"%c = icmp eq i32 %x, 0\n    br i1 %c, label %s, label %l\n  s:\n    {STORE_P}\n    br label %l\n  l:\n    {BYTE_P}\n    {TEST_B}\n    {POISON.format('%d')}",
+    "write_loop": f"br label %l\n  l:\n    {BYTE_P}\n    {TEST_B}\n    {STORE_P}\n    br i1 %d, label %l, label %e\n  e:\n    ret i32 %x\n  end:",
+    "write_volatile": f"{BYTE_P.replace('load', 'load volatile')}\n    {TEST_B}\n    {POISON.format('%d')}",
+    "write_atomic_before": f"{STORE_P}\n    {BYTE_P}\n    %a = atomicrmw add {SPACE} %p, i8 %b seq_cst, align 1",
     "assume_load": f"%a = load i32, {SPACE} %p\n    " + LIMITED.format("%a"),
     "assume_argument": LIMITED.format("%x"),
     "assume_bundle": f'call void @llvm.assume(i1 true) ["align"({SPACE} %p, i32 16)]',

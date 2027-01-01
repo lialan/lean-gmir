@@ -731,6 +731,7 @@ The machine code is the program, and the claim is about it. The tool reads only 
 | Arithmetic, comparisons, casts, `getelementptr`, `phi`, `select`, `freeze`, `fence` and the operations on vectors and aggregates | Harmless. If the result can be `poison` or `undef`, the instruction that needs a defined value is open. |
 | Each other instruction, for example `indirectbr`, `invoke`, `callbr`, `va_arg` and the other terminators for exceptions | Open |
 | Metadata of an instruction | Open, for example `!nonnull` or `!range`, with the exceptions in the list of harmless facts |
+| `!amdgpu.no.fine.grained.memory` and `!amdgpu.no.remote.memory` | Harmless for a counterexample if the address is an argument in address space 0 or 1, also with a `getelementptr`, and the argument has no attribute such as `byref`. They prevent a proof if only the new side has them. Open for each other address. See [the kind of the memory](#the-kind-of-the-memory). |
 | An attribute of an argument of a call, also in the declaration of the called function | Open, for example `nonnull`, `range`, `nofpclass`, `align` or `dereferenceable`. `noundef` is harmless if the tool can show that the value is defined for each input. The attributes that select the register or limit only the called function are harmless: `inreg`, `zeroext`, `signext`, `noext`, `elementtype`, `immarg`, `captures`, `noalias`, `nofree`, `readnone`, `readonly` and `writeonly`. |
 | An attribute of the result of a call | Open, except `range` on `llvm.ctlz`, `llvm.cttz` and `llvm.ctpop`. `noundef` is harmless for a call of a function that has a name and no body in this file, and for an intrinsic if the tool can show that the result is defined for each input. So it is open for an indirect call. |
 | A call in a function with `willreturn` | Open, if the called function has no `willreturn` or is not known. An execution that does not return, for example because of `llvm.trap`, has undefined behavior. |
@@ -744,7 +745,8 @@ behavior and `unreachable` in the rest of the block say nothing.
 The tool can show that a value is defined in these cases:
 
 - It is an argument, a constant without `undef` and `poison`, the address of a global variable or of an `alloca`, or the result of `freeze`.
-- It is a load through an argument, and no instruction of the function writes to memory. The type is a scalar or a vector that fills its bytes. The local
+- It is a load through an argument, and no instruction that writes to memory can execute before it. Such an instruction is before the load in its block,
+  or in a block from which the block of the load can be reached, also through the edge of a loop. A volatile or ordered load does not count. The type is a scalar or a vector that fills its bytes. The local
   and private memory of a kernel or a shader does not count, because its first bytes are undefined.
 - It is the result of an operation that cannot give `poison` for defined operands, and each operand is defined. A flag such as `nuw` or `inbounds`, a shift by
   an amount that is not a small constant, `fptosi`, `fptoui`, `addrspacecast`, and the result of a call of another function do not satisfy this.
@@ -769,6 +771,17 @@ An attribute about memory or calls, such as `readonly`, `memory(none)`, `noalias
 open if the machine code or the IR body of that side has an effect that it limits. An access to an `alloca` of the function does not count for the body.
 Some intrinsics access memory that the function cannot name (`inaccessiblemem` in LLVM). So `memory(none)` is open if the body calls, for example,
 `llvm.trap` or `llvm.amdgcn.s.barrier`. The five calls that only select the lanes of a wave, such as `llvm.amdgcn.if`, do not count.
+
+#### The kind of the memory
+
+On AMDGPU, two metadata kinds say which memory an access does not reach (AMDGPUUsage). `!amdgpu.no.remote.memory` excludes host memory and the memory
+of another device. `!amdgpu.no.fine.grained.memory` excludes fine-grained memory. The claim has addresses and bytes, and it has no kind of memory.
+
+- A counterexample says that some execution is different. The caller selects the memory of its pointers. So it can use coarse-grained memory of the same
+  device, with the same addresses and bytes, and the two facts are true in that execution.
+- This reason does not apply to a global variable, because the loader selects its memory. It also does not apply to a `byref` argument, to a pointer that the
+  function loads, or to another address space. There the facts are open.
+- A proof says something about each execution. So the facts prevent a proof if only the new side has them.
 
 #### The size and the alignment of an access
 

@@ -802,6 +802,8 @@ struct Reader {
               Compare(Fact);
           } else if (Kind == "range") {
             Limit(Fact);
+          } else if (isMemoryKind(Kind) && isCallerMemory(I)) {
+            Compare(Fact);
           } else if (Kind == "noundef") {
             // The bytes of a counterexample are defined.
             Compare(Fact);
@@ -936,6 +938,27 @@ struct Reader {
              return isDefined(cast<Constant>(Part));
            });
   }
+  // Can an instruction that writes to memory execute before the load? The
+  // walk goes back over each edge, also over the edge of a loop. So it reads
+  // the complete block of the load again if the block is in a loop. A volatile
+  // or ordered load is itself such an instruction.
+  static bool canFollowWrite(const LoadInst &Load) {
+    auto Writes = [](const Instruction &I) { return I.mayWriteToMemory(); };
+    const BasicBlock *Block = Load.getParent();
+    if (Writes(Load) || std::any_of(Block->begin(), Load.getIterator(), Writes))
+      return true;
+    SmallVector<const BasicBlock *> Work{Block};
+    SmallPtrSet<const BasicBlock *, 8> Seen;
+    while (!Work.empty())
+      for (const BasicBlock *Before : predecessors(Work.pop_back_val())) {
+        if (!Seen.insert(Before).second)
+          continue;
+        if (llvm::any_of(*Before, Writes))
+          return true;
+        Work.push_back(Before);
+      }
+    return false;
+  }
   // The value is not undef or poison for each input of the function. False is
   // always permitted.
   bool isDefined(const Value *V, SmallPtrSetImpl<const Value *> &Seen) const {
@@ -968,10 +991,7 @@ struct Reader {
              (Ty->isIntOrIntVectorTy() || Ty->isFPOrFPVectorTy() ||
               Ty->isPtrOrPtrVectorTy()) &&
              !I->hasPoisonGeneratingAnnotations() && !Bits.isScalable() &&
-             Bits.getFixedValue() % 8 == 0 &&
-             llvm::none_of(instructions(F), [](const Instruction &Other) {
-               return Other.mayWriteToMemory();
-             });
+             Bits.getFixedValue() % 8 == 0 && !canFollowWrite(*Load);
     }
     // Around a cycle, another operation must give the first poison.
     if (!Seen.insert(I).second)
@@ -1953,6 +1973,35 @@ struct Reader {
     default:
       return false;
     }
+  }
+
+  // AMDGPUUsage: "Asserts a memory operation does not access bytes in host
+  // memory, or remote connected peer device memory", and "Asserts a memory
+  // access does not access bytes allocated in fine-grained allocated memory".
+  static bool isMemoryKind(StringRef Kind) {
+    return Kind == "amdgpu.no.remote.memory" ||
+           Kind == "amdgpu.no.fine.grained.memory";
+  }
+  // The caller selects the memory of a global or flat pointer argument. The
+  // claim has the address and the bytes, and no kind of memory. For each
+  // counterexample, all memory of the caller can be coarse-grained memory of
+  // this device, and then each of these facts is true. The loader selects the
+  // memory of a global variable, and the host that of a byref argument.
+  static bool isCallerMemory(const Instruction &I) {
+    const Value *Base = getLoadStorePointerOperand(&I);
+    if (const auto *Update = dyn_cast<AtomicRMWInst>(&I))
+      Base = Update->getPointerOperand();
+    if (const auto *Exchange = dyn_cast<AtomicCmpXchgInst>(&I))
+      Base = Exchange->getPointerOperand();
+    if (!Base)
+      return false;
+    while (const auto *Address = dyn_cast<GEPOperator>(Base))
+      Base = Address->getPointerOperand();
+    const auto *Arg = dyn_cast<Argument>(Base);
+    unsigned Space = Base->getType()->getPointerAddressSpace();
+    return Arg && !Arg->hasPointeeInMemoryValueAttr() &&
+           (Space == AMDGPUAS::FLAT_ADDRESS ||
+            Space == AMDGPUAS::GLOBAL_ADDRESS);
   }
 
   static bool harmlessMetadata(StringRef Kind) {
