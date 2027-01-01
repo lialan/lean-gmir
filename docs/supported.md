@@ -299,7 +299,7 @@ does not work. Exit code 1 also occurs if the C++ backend is not built.
 
 | `replay` | Meaning | Exit code |
 | --- | --- | --- |
-| `ACCEPTED` | The replay checked the certificate. | From the tables above |
+| `ACCEPTED` | The replay checked the certificate. Lean accepted the exact text of its claim, [possibly before this replay](reference.md#certificates-of-rewrite-files). | From the tables above |
 | `NOT_FINISHED` | The replay stopped before it had an answer. The verdict stays, because Lean checked the claim before the replay. Run `gmir replay` on the certificate. | 9, or 4 for a counterexample with `--strict-ci` |
 | `REJECTED` | The replay rejected the certificate. This is a defect of the tool. Do not use the verdict. | 2 |
 

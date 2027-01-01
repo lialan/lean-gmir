@@ -148,7 +148,7 @@ def toolchain(name, solver=None, mode=0o700, checker=None):
 
 
 def repeated(name, answer):
-    """The bridge for a run whose first replay gets this answer. A replay sends a claim that Lean checked before."""
+    """The bridge for a run whose first replay gets this answer. With --no-cache, a replay sends a claim that Lean checked before."""
     return bridge(name, f"""directory=$(dirname "$0")
 case "$*" in *" kernel "*)
   cat >"$directory/claim"
@@ -367,20 +367,29 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     stopped(row["forward"])
     assert row["status"] == row["reverse"]["status"] == "REFUTED" and row["replay"] == "ACCEPTED", row
     assert json.loads(Path("mixed.gmir").read_text())["open"] == {"forward": REASON}
+    # The replay of a new certificate uses the answer of Lean for the same text. It starts Lean again only with --no-cache.
+    for name, file, options, again in (("once-right", "right", [], 0), ("once-wrong", "wrong", [], 0), ("once-both", "right", ["--equiv"], 0),
+                                       ("twice-right", "right", ["--no-cache"], 1), ("twice-both", "right", ["--no-cache", "--equiv"], 2)):
+        row = run("prove", f"limit-{file}.mir", *options, "--certificate", name + ".gmir", code=0, env=observed(name))
+        assert (row["status"], row["replay"]) == ("REFUTED" if file == "wrong" else "PROVED", "ACCEPTED"), row
+        texts = [path.read_text() for path in Path(name).glob("*.lean")]
+        certificate = json.loads(Path(name + ".gmir").read_text())
+        claims = [certificate[side]["claim"] for side in ("forward", "reverse")] if "--equiv" in options else [certificate["claim"]]
+        assert len(texts) - len(set(texts)) == again and set(claims) <= set(texts), (name, len(texts), len(set(texts)))
     # A command replays its certificates. If a replay does not finish, each file keeps its verdict and the exit code is not zero.
     # A counterexample keeps its exit code.
     wrong, right = "limit-wrong.mir", "limit-right.mir"
     for name, options, code in (("later-refuted", ["--strict-ci"], 4), ("later-default", [], 9)):
-        row = run("prove", wrong, *options, code=code, env=repeated(name, "exit 124"))
+        row = run("prove", wrong, "--no-cache", *options, code=code, env=repeated(name, "exit 124"))
         assert (row["status"], row["replay"], row["summary"]["replay"]) == ("REFUTED", "NOT_FINISHED", {"NOT_FINISHED": 1}), row
         assert "witness" in row and row["replayReason"].startswith("time limit of 90 seconds of a Lean process: "), row
     for name, options in (("later", []), ("later-equiv", ["--equiv", "--explain"])):
-        report = run("verify", right, wrong, *options, "--output", name + "-files", code=9, env=repeated(name, "exit 124"))
+        report = run("verify", right, wrong, "--no-cache", *options, "--output", name + "-files", code=9, env=repeated(name, "exit 124"))
         first, second = report["results"]
         assert (first["status"], first["replay"], second["status"], second["replay"]) == ("PROVED", "NOT_FINISHED", "REFUTED", "ACCEPTED"), report
         assert (report["summary"]["verdict"], report["summary"]["replay"]) == ("REFUTED", {"NOT_FINISHED": 1}), report["summary"]
     # A rejection has priority over each other exit code.
-    report = run("verify", right, wrong, "--strict-ci", code=2, env=repeated("refused", "echo 'Claim.lean:9:0: error: unsolved goals'; exit 1"))
+    report = run("verify", right, wrong, "--no-cache", "--strict-ci", code=2, env=repeated("refused", "echo 'Claim.lean:9:0: error: unsolved goals'; exit 1"))
     first, second = report["results"]
     assert (first["status"], first["replay"], first["replayReason"]) == ("PROVED", "REJECTED", "rewrite claim rejected"), report
     assert (second["status"], second["replay"]) == ("REFUTED", "ACCEPTED"), report
@@ -395,7 +404,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     for name, options, answer, code, state in (
             ("later-ir", [], "exit 124", 9, "NOT_FINISHED"), ("later-ir-strict", ["--strict-ci"], "exit 124", 4, "NOT_FINISHED"),
             ("refused-ir", ["--strict-ci"], "echo 'Claim.lean:9:0: error: unsolved goals'; exit 1", 2, "REJECTED")):
-        report = run("validate", "translated.ll", "translated.mir", *options, "--output", name + "-files", code=code, env=repeated(name, answer))
+        report = run("validate", "translated.ll", "translated.mir", "--no-cache", *options, "--output", name + "-files", code=code, env=repeated(name, answer))
         translated(report["functions"]["right"], "PROVED", state)
         translated(report["functions"]["wrong"], "REFUTED", "ACCEPTED")
         assert (report["counts"], report["summary"]["replay"]) == ({"PROVED": 1, "REFUTED": 1}, {state: 1}), report
@@ -408,7 +417,7 @@ sed 's/G_ADD %0, %1/G_ADD %1, %0/' exchange.out
 """)
     exchange.chmod(0o700)
     Path("review.ll").write_text("; RUN: llc -O0 -global-isel -stop-after=ir-translator %s -o -\n" + IR.split("define i32 @wrong")[0])
-    report = run("review", "review.ll", "--base-llc", exchange, "--head-llc", exchange, "--output", "later-review-files", code=9,
+    report = run("review", "review.ll", "--base-llc", exchange, "--head-llc", exchange, "--no-cache", "--output", "later-review-files", code=9,
                  env=repeated("later-review", "exit 124"))
     translated(report["runs"][0]["validation"]["right"], "PROVED", "NOT_FINISHED")
     assert (report["validationCounts"], report["summary"]["replay"]) == ({"PROVED": 1}, {"NOT_FINISHED": 1}), report
@@ -456,6 +465,10 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     for name in ("later", "later-equiv", "later-ir", "later-ir-strict"):
         report = run("replay", "--strict", "--evidence", name + "-files", code=0)
         assert (report["status"], report["summary"]["replay"]) == ("ACCEPTED", {"NOT_FINISHED": 1}), report
+    # `gmir replay` gives each claim to Lean, also if the command that made the certificate did not.
+    for name, number in (("once-right", 1), ("once-wrong", 1), ("once-both", 2)):
+        row = run("replay", "--strict", name + ".gmir", code=0, env=observed(name + "-replay"))
+        assert row["replay"] == "ACCEPTED" and len(list(Path(name + "-replay").glob("*.lean"))) == number, row
     # Replay of a review needs the same compilers.
     report = run("replay", "--strict", "--evidence", "later-review-files", "--base-llc", Path("exchange").resolve(),
                  "--head-llc", Path("exchange").resolve(), code=0)

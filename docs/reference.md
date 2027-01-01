@@ -1167,7 +1167,7 @@ If two commands need the same check at the same time, the second one waits for t
 | Setting | Effect |
 | --- | --- |
 | `--check-library` | Make the real checks, also if there is a stored success. A new success is stored. |
-| `--no-cache` | Make the real checks. Do not read or write the store. |
+| `--no-cache` | Make the real checks. Do not read or write the store. Also give each claim to Lean again in [the replay of a new certificate](#certificates-of-rewrite-files). |
 | `GMIR_LIBRARY_STORE=0` in the environment | Make the real checks. Do not read or write the store. |
 
 ### Certificates of rewrite files
@@ -1211,7 +1211,14 @@ rejection prints `REPLAY_REJECTED` and the reason on standard error.
 
 A replay that does not finish is not a rejection. It prints `REPLAY_INCOMPLETE` with the cause and
 gives exit code 9. If the cause is the time limit of a Lean process, increase it with `--lean-seconds`.
-In `gmir prove`, `gmir verify` and `gmir validate`, the result keeps its verdict and has
+
+`gmir prove`, `gmir verify`, `gmir validate` and `gmir review` replay each new certificate in the same command. This replay
+reads the certificate, makes the binding and the claim again, and compares them with the certificate. If the
+complete text of the claim is equal to a text that Lean accepted for this rewrite in the same command, with
+the same limit and the same model, the replay uses that answer and does not start Lean. For each other text it
+starts Lean. `gmir` keeps these answers only in memory and only for this replay. With `--no-cache`, this replay gives each
+claim to Lean. The command `gmir replay` always gives each claim to Lean. If the replay of a new certificate does not finish, the
+result keeps its verdict and has
 `"replay": "NOT_FINISHED"`. See [the states of a replay](supported.md#exit-codes). A report keeps this state, and
 `gmir replay --strict --evidence` accepts the report if it can check each certificate. It rejects a
 report with the state `REJECTED`.

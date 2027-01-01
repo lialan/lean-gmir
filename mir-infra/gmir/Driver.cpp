@@ -15,7 +15,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <map>
 #include <sys/wait.h>
+#include <tuple>
 #include <unistd.h>
 #include <utility>
 namespace mir {
@@ -690,12 +692,27 @@ struct Session {
     requireInstallation();
   }
   bool SolverChecked = false;
+  // The claims that Lean accepted for the current rewrite, with its responses.
+  // The key has each input of the run: the model, the kind of check, the limit
+  // and the complete text. Only the replay that this process makes of its own
+  // certificate reads them, see replayOwn. They are in no file, so a process
+  // has only its own answers and those of its parent before the fork. Empty for
+  // the other commands and with --no-cache.
+  using ClaimKey = std::tuple<std::string, bool, unsigned, std::string>;
+  std::optional<std::map<ClaimKey, std::string>> Accepted;
+  bool IsOwnReplay = false;
+  ClaimKey claimKey(const std::string &Source, bool Total,
+                    unsigned Seconds) const {
+    return {sha(bytes(identity)), Total, Seconds, Source};
+  }
   // Check a new claim.
   KernelResult kernel(const std::string &Source, std::string &Result,
                       bool Total, unsigned Seconds) {
     requireSolver();
     auto Check = askLean(Source, Result, Total, Seconds);
     requireInstallation();
+    if (Accepted && Check == KernelResult::Checked)
+      Accepted->try_emplace(claimKey(Source, Total, Seconds), Result);
     return Check;
   }
   // Tell if the complete proof can succeed after its first attempt failed. An
@@ -721,9 +738,19 @@ struct Session {
       Failures.push_back(std::move(Failure));
     return Timeout && !Defer;
   }
-  // Check a recorded claim. Only an answer of Lean can reject the evidence.
+  // Check a recorded claim. Only an answer of Lean can reject the evidence. The
+  // claim was made again from the source and compared with the certificate. If
+  // Lean accepted this text a moment ago, a second run has the same answer.
   KernelResult replayClaim(const std::string &Claim, std::string &Result,
                            bool Total, unsigned Seconds) {
+    if (IsOwnReplay && Accepted) {
+      auto It = Accepted->find(claimKey(Claim, Total, Seconds));
+      if (It != Accepted->end()) {
+        Result = It->second;
+        Unfinished.clear();
+        return KernelResult::Checked;
+      }
+    }
     auto Check = askLean(Claim, Result, Total, Seconds);
     if (!Unfinished.empty())
       stopReplay(Unfinished);
@@ -2327,6 +2354,11 @@ struct Session {
         Fields->erase("premises");
       }
     Stated.reset();
+    if (Saved == V(nullptr)) {
+      Accepted.reset();
+      if (!opt.NoCache)
+        Accepted.emplace();
+    }
     auto Row = rewriteSides(Text, Equiv, Proof, Certificate, Explain,
                             BatchReplay, Use, Dispatch);
     auto *Evidence = Certificate.getAsObject();
@@ -2557,7 +2589,8 @@ struct Session {
   // Rebuild the binding and check the exact evidence that will be returned. A
   // rejection or a limit ends the process of a replay. So a child process does
   // it, and the verdict of this process and the other files of a batch stay.
-  // The child has the library check of this process.
+  // The child has the library check of this process and the claims that Lean
+  // accepted here. It starts Lean only for another text.
   OwnReplay replayOwn(StringRef Text, bool Equiv, const V &Saved) {
     auto Dir = opt.tmp / "replay";
     std::error_code Error;
@@ -2568,6 +2601,7 @@ struct Session {
     pid_t Child = ::fork();
     require(Child >= 0, "cannot start the process of a replay");
     if (!Child) {
+      IsOwnReplay = true;
       // The exit of the child removes only its own files.
       opt.tmp = Dir / "files";
       setWorkerScratch(opt.tmp);
@@ -4580,7 +4614,9 @@ int mainImpl(int argc, char **argv) {
               "  --check-library      make the check also if it succeeded "
               "before\n"
               "  --no-cache           do not use or store a success "
-              "(GMIR_LIBRARY_STORE=0: the same)\n";
+              "(GMIR_LIBRARY_STORE=0: the same),\n"
+              "                       and give each claim to Lean again in the "
+              "replay of a new certificate\n";
     return 0;
   }
   require(argc >= 3, "expected a command and arguments (see gmir --help)");
