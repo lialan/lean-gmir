@@ -1,4 +1,4 @@
-//===- ScalarProjection.cpp - Project scalar instructions into the proof model ===//
+//===- ScalarProjection.cpp - Project scalar instructions -----------------===//
 //
 // SPDX-License-Identifier: MIT
 //

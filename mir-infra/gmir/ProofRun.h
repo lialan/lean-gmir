@@ -1,5 +1,4 @@
-//===- ProofRun.h - Proof attempts shared by passes and rewrites -*- C++
-//-*-===//
+//===- ProofRun.h - Shared proof attempts -----------------------*- C++ -*-===//
 //
 // SPDX-License-Identifier: MIT
 //
