@@ -631,6 +631,15 @@ These limits also apply:
   `G_BITCAST` or `G_PTRTOINT`. The model stores the bits of the pointer and no provenance.
   The store must have all bits of the pointer. A pointer that is also an address
   cannot be a stored value.
+- **A loaded pointer.** In an AMDGPU function with one block, a pointer or a fixed vector of pointers from a `G_LOAD` can be a
+  value: the bits that the data layout gives to its address space. Each address space with integral pointers of 32 or 64 bits
+  is permitted for such a value. These conditions hold for the pointer and for each pointer that depends on it:
+  - The memory operand has exactly the type of the pointer, and the load is not volatile and not atomic.
+  - The only uses are `COPY`, `G_BITCAST`, `G_MERGE_VALUES`, `G_UNMERGE_VALUES`, `G_BUILD_VECTOR`, `G_CONCAT_VECTORS`,
+    `G_EXTRACT_VECTOR_ELT`, the function result, and `G_INTTOPTR` or `G_PTRTOINT` without a change of the width.
+  - No access and no `G_PTR_ADD` uses it. The model has no statement about the memory that a loaded pointer names. Such a
+    function is `UNSUPPORTED`.
+  - The two sides do not have pointers to different address spaces in one result.
 - **Flat memory with local or private memory.** A flat pointer (address space 0) can
   name the same byte as a local (3) or private (5) pointer. The model has no
   statement about such an alias. If the two functions together access address space
