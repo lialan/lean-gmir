@@ -8,6 +8,7 @@
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/Support/AtomicOrdering.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/TargetParser/Triple.h"
 #include <array>
 #include <utility>
 // Instructions that LLVM defines by other generic instructions. Replace each
@@ -3090,7 +3091,8 @@ struct PlainAccess {
   bool Store;
   uint64_t Bytes, Offset;
   unsigned Root;
-  // The size with the aligned block that AMDGPU code can read.
+  // The size with the aligned block that AMDGPU code can read. On other targets
+  // it is the size.
   uint64_t Block;
 };
 
@@ -3177,6 +3179,7 @@ static uint64_t alignedBlock(uint64_t Bytes, const O &Mem) {
 static std::optional<std::vector<PlainAccess>> plainAccesses(const O &Facts) {
   const auto &Rows = array(Facts, "mi");
   PlainAddresses Addresses(Facts);
+  bool ReadsBlocks = Triple(str(Facts, "triple")).isAMDGCN();
   std::vector<PlainAccess> Result;
   for (const auto &Row : Rows) {
     const auto &MI = obj(Row);
@@ -3193,8 +3196,9 @@ static std::optional<std::vector<PlainAccess>> plainAccesses(const O &Facts) {
             .getAsInteger(10, Access.Bytes))
       return std::nullopt;
     Access.Block =
-        Access.Store ? Access.Bytes
-                     : alignedBlock(Access.Bytes, obj(array(MI, "memory")[0]));
+        ReadsBlocks && !Access.Store
+            ? alignedBlock(Access.Bytes, obj(array(MI, "memory")[0]))
+            : Access.Bytes;
     std::tie(Access.Root, Access.Offset) = Addresses.place(*Reg);
     Result.push_back(Access);
   }
@@ -3241,6 +3245,29 @@ static std::optional<ExpandedPair::ObjectRows> takeInBounds(O &Facts,
   return Result;
 }
 
+// One access, and two or more smaller accesses of the same kind.
+static bool isDivided(ArrayRef<PlainAccess> Old, ArrayRef<PlainAccess> New) {
+  bool Merge = New.size() == 1;
+  ArrayRef<PlainAccess> Whole = Merge ? New : Old, Parts = Merge ? Old : New;
+  return Whole.size() == 1 && Parts.size() >= 2 &&
+         llvm::all_of(Parts,
+                      [&](const PlainAccess &A) {
+                        return A.Store == Whole[0].Store &&
+                               A.Bytes < Whole[0].Bytes &&
+                               A.Root == Parts[0].Root;
+                      }) &&
+         llvm::any_of(Parts, [&](const PlainAccess &A) {
+           return A.Offset != Parts[0].Offset;
+         });
+}
+
+// One load with other lanes or another size. The new load can read only the
+// bytes that the old load makes readable.
+static bool isReshaped(ArrayRef<PlainAccess> Old, ArrayRef<PlainAccess> New) {
+  return Old.size() == 1 && New.size() == 1 && !Old[0].Store && !New[0].Store &&
+         Old[0].Offset == New[0].Offset && New[0].Bytes <= Old[0].Block;
+}
+
 std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
   std::optional<std::vector<PlainAccess>> Sides[2];
   for (unsigned Side : {0u, 1u}) {
@@ -3252,18 +3279,7 @@ std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
     if (!Sides[Side])
       return std::nullopt;
   }
-  bool Merge = Sides[1]->size() == 1;
-  const auto &Whole = *Sides[Merge], &Parts = *Sides[!Merge];
-  if (Whole.size() != 1 || Parts.size() < 2 ||
-      !llvm::all_of(Parts,
-                    [&](const PlainAccess &A) {
-                      return A.Store == Whole[0].Store &&
-                             A.Bytes < Whole[0].Bytes &&
-                             A.Root == Parts[0].Root;
-                    }) ||
-      llvm::all_of(Parts, [&](const PlainAccess &A) {
-        return A.Offset == Parts[0].Offset;
-      }))
+  if (!isDivided(*Sides[0], *Sides[1]) && !isReshaped(*Sides[0], *Sides[1]))
     return std::nullopt;
   ExpandedPair Result{P, {}, {}, {}, {}, {}};
   bool InBounds = false;

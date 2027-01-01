@@ -1155,12 +1155,15 @@ atomic access, or a load that leaves high bits undefined.
 ### Split and merged accesses
 
 The tool compares one load or store with smaller accesses of the same bytes, in both directions (a split and a merge). It
-selects this form if all of these conditions hold:
+also compares two loads with other lanes or another size, for example `s96` and `<3 x s32>`. It selects this form if all of
+these conditions hold:
 
 - Both functions have one block.
-- One side has one load or one store. The other side has two or more accesses of the same kind, and each one is smaller.
-- Each address of these accesses is one pointer plus constants (`G_PTR_ADD`, `G_CONSTANT`), and the constants differ. A `COPY` of an
-  address between virtual registers is `UNSUPPORTED`.
+- One side has one load or one store. The other side has two or more accesses of the same kind, and each one is smaller. Or
+  each side has one load, and the new load reads only bytes of the old load. On AMDGPU the new load can read the complete
+  [aligned block](#input-form-2-real-llvm-mir) of the old load.
+- Each address of these accesses is one pointer plus constants (`G_PTR_ADD`, `G_CONSTANT`). In a split the constants differ.
+  With one load on each side they are equal. A `COPY` of an address between virtual registers is `UNSUPPORTED`.
 - The usual model gives `UNSUPPORTED`.
 
 The Lean kernel checks the rest with `dividedOK` (`GMIR/MemorySplit.lean`): the old side permits each byte, the old accesses
@@ -1192,7 +1195,7 @@ Limits:
   ends of each sum with `inbounds`, so a far offset can need more. Then the result is `UNKNOWN`, and the reason has the two sizes.
 
 - On AMDGPU, the new loads can read the complete [aligned block](#input-form-2-real-llvm-mir) of an old load. If the sides
-  differ only in such bytes, the result is `UNKNOWN`.
+  differ only in such bytes, the result is `UNKNOWN`. So a load of `s24` that becomes a load of `s32` is `UNKNOWN`.
 - A function with `G_ANYEXT`, or with a load that leaves high bits undefined, can be `PROVED` but not `REFUTED`. On the
   old side, this instruction must be the last one before the result. The reason of an `UNKNOWN` then names `G_ANYEXT`.
 - A volatile or atomic access, a store to constant memory, `G_IMPLICIT_DEF` and `G_FREEZE` are `UNSUPPORTED`.
