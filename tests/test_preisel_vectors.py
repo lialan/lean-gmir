@@ -182,7 +182,7 @@ class Production(unittest.TestCase):
     def setUpClass(cls):
         cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         cls.cases = cases()
-        texts = [fx.module({n: c[i] for n, c in cls.cases.items()}, legalized=False) for i in (0, 1)]
+        texts = fx.same_inputs(*[fx.module({n: c[i] for n, c in cls.cases.items()}, legalized=False) for i in (0, 1)])
         cls.rows, reports = run_texts(cls.root / "pair", texts)
         cls.replayed = {r["name"]: r for r in reports}
 

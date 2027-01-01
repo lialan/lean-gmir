@@ -52,6 +52,10 @@ class MemoryPairs(test_flags.Pairs):
     SHARDS = 1
     IDS = ()
 
+    @staticmethod
+    def compare(here, before, after):
+        return test_flags.Pairs.compare(here, *fx.same_inputs(before, after))
+
     def reasons(self, wanted):
         """Each function has no verdict, and the answer names the reason."""
         for name in set(wanted) - set(self.ILLEGAL):

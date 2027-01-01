@@ -70,8 +70,7 @@ class Fills(TablePairs, unittest.TestCase):
     def test_each_unknown_form_is_named(self):
         # Without `_deleted`, both functions are the same text, so there is no claim to refuse.
         self.reasons({f"unknown_{name}_deleted": reason for name, reason in dict(
-            length="unmodeled-bulk-operation", size="unmodeled-bulk-operation", zero="unmodeled-bulk-operation", volatile="volatile-effect",
-            fill_volatile="volatile-effect").items()})
+            length="unmodeled-bulk-operation", size="unmodeled-bulk-operation", volatile="volatile-effect", fill_volatile="volatile-effect").items()})
 
     def test_the_length_zero_has_no_access(self):
         """A null pointer is no counterexample and gives no assumption: no instruction uses it."""

@@ -230,12 +230,12 @@ def build():
     pair("unsure_copy_loaded_first_lane", loaded, loaded + UNUSED, OPEN)
     pair("sure_copy", UNSURE.replace("nuw ", "") + "copy 8 %q, %p", UNSURE.replace("nuw ", "") + "copy 8 %q, %p" + UNUSED, PROVED)
 
-    # No meaning here: the length, the size and the attributes.
+    # No meaning here: the length, the size and the attributes. G_BZERO has one, so without it the memory is different.
     for name, text in dict(length="%n1:_(i64) = G_ZEXT %x(i32)\ncopy %n1 %p, %q", size="copy 129 %p, %q", volatile="copy 8 %p, %q, volatile",
                            zero="zero 4 %p, align 4",
                            fill_volatile=splat + "fill 8 %b, %p, volatile").items():
         pair(f"unknown_{name}", text, text, OPEN, "%x")
-        pair(f"unknown_{name}_deleted", text, "", OPEN, "%x")
+        pair(f"unknown_{name}_deleted", text, "", REFUTED if name == "zero" else OPEN, "%x")
     return found
 
 

@@ -114,6 +114,35 @@ def module(functions, *, cpu="gfx1250", features="+wavefrontsize32", triple="amd
     return text
 
 
+ENTRY = re.compile(r"^    liveins: (.*)\n", re.M)
+LISTED = re.compile(r"^liveins:\n((?:  - \{.*\}\n)+)", re.M)
+
+
+def same_inputs(old, new):
+    """The two texts of a comparison, where each function has one list of live-in registers for both sides.
+
+    A pass can delete the COPY of an argument without a use, and the entry block keeps the register in its list. The
+    amdgpu-prelegalizer-combiner does this. So a side that does not read a register of the other side also declares it."""
+    halves = [re.split(r"(?m)^(?=---\nname:)", text) for text in (old, new)]
+    for k, parts in enumerate(zip(*halves, strict=True)):
+        if not k:
+            continue
+        entries = [part.partition("\n  bb.1")[0] for part in parts]
+        used = list(dict.fromkeys(r for entry in entries for found in ENTRY.findall(entry) for r in found.split(", ")))
+        rows = list(dict.fromkeys(r for part in parts for found in LISTED.findall(part) for r in found.splitlines(True)))
+        for side, (part, entry) in enumerate(zip(parts, entries, strict=True)):
+            if rows:
+                part = LISTED.sub("", part).replace("\nbody:", "\nliveins:\n" + "".join(rows) + "body:", 1)
+            if used:
+                line = f"    liveins: {', '.join(used)}\n"
+                if ENTRY.search(entry):
+                    part = ENTRY.sub(lambda _: line, part, count=1)
+                else:
+                    part = re.sub(r"(?m)(^  bb\.0.*:\n(?:    successors: .*\n)?)", lambda m: m[1] + line, part, count=1)
+            halves[side][k] = part
+    return tuple("".join(parts) for parts in halves)
+
+
 def block(text, outputs="", entry=2, ty="i32"):
     """One block: entry copies to %x and %y, the code, then output copies."""
     names = "xyzwuv" if entry <= 6 else [f"x{k}" for k in range(entry)]

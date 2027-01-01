@@ -211,7 +211,8 @@ class RealLegalizer(Captured, unittest.TestCase):
 
     @classmethod
     def verify(cls, key, after, out):
-        sides = dict(before=entered((cls.DIRECTORY / "before.mir").read_text()), after=entered(after.read_text()))
+        texts = fx.same_inputs(entered((cls.DIRECTORY / "before.mir").read_text()), entered(after.read_text()))
+        sides = dict(zip(("before", "after"), texts, strict=True))
         if key == "real":
             sides["log"] = (cls.DIRECTORY / "pass.log").read_text()
         source = fx.offline(cls.root / ("in-" + key), dict(base=sides), name="legalizer")
