@@ -49,16 +49,11 @@ struct CommandChecks {
   // that the kernel checked in this process.
   std::map<std::string, O> PremiseAnswers;
   std::set<std::string> PremiseClaims;
-  // The triple and the CPU of the functions in each replayed comparison, by
-  // the directory of its evidence.
-  std::map<std::string, std::set<std::pair<std::string, std::string>>> Targets;
   O send() const;
   void receive(const O &Sent);
   void addChecks(O &Output) const;
   void recordChecks(O &Report, const Options &Opt) const;
 
-  // Print the answer of a replay that accepted the evidence.
-  void printReplay(const Options &Base, const O &Report) const;
   int finish(const Options &Base, const V &Result, const Evidence &Files);
 };
 

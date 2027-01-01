@@ -1038,29 +1038,6 @@ Add `--strict-ci` to get an exit code from the verdict. Without it, exit code 0 
 `PROVED`. The page [What lean-gmir supports](supported.md#exit-codes) has the exit codes of each
 command.
 
-### The output of a replay
-
-`gmir replay --strict --evidence DIR` prints one line of JSON if it accepts the evidence. These fields come after `status` and
-`summary`. They do not change the answer. [What accepted evidence means](supported.md#what-accepted-evidence-means) tells you why you
-must read them.
-
-| Field | Meaning |
-| --- | --- |
-| `counts` | The number of rows with each status word |
-| `checked.total` | The number of `PROVED`, `LICENSED` and `REFUTED` rows. Lean checked their claims again. |
-| `checked.new_refines_old`, `checked.old_refines_new` | The number of rows with such a verdict in this direction. A field is absent if there are none. An `UNKNOWN` row can have a verdict in one direction, and a `REFUTED` row can have one direction without a verdict. |
-| `notChecked.total` | The number of all other rows, for example `UNKNOWN`, `TIMEOUT` and `UNSUPPORTED`. For a PR or a review, it also has the tests and the functions without a comparison. |
-| `notChecked.names` | The names of these functions or files. The field is absent if there are more than 50 names. |
-| `question.command` | The command that makes this evidence: `diff`, `pass`, `offline`, `verify`, `validate` or `review` |
-| `question.request` | The request of the complete evidence. For rewrites and `gmir validate`, it has the SHA-256 digests of the files. For a PR, it has the commits. The field is absent if there is only one comparison. |
-| `question.runs` | One object for each comparison of functions: the fields of its request and the fields below |
-| `direction` | `both` or `new_refines_old`: the directions that the request asks for. It is in `question` for rewrites and `gmir validate`, and in each object of `question.runs` for functions. |
-| `inputs` | In `question.runs`: the SHA-256 digests of the saved input files and of the file of `--interface`. For `gmir diff`, `input.mir` is a copy of the old file and `right.mir` is a copy of the new file. |
-| `targets` | In `question.runs`: each triple with its CPU. The field is absent with `--interface`, because an interface has no target. |
-
-`gmir replay CERTIFICATE` prints the complete result of its one rewrite and has no such fields. Use `--rewrite FILE` to compare the
-certificate with your file.
-
 ### Checking several functions and rewrites
 
 The driver can import two independent MIR files in parallel. If it must make both parts of

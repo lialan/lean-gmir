@@ -1464,7 +1464,9 @@ struct RewriteRun : ProofRun {
     if (State.audited)
       require(State.identity == model(opt), "model changed during proof");
     if (opt.replay) {
-      State.printReplay(opt, Request);
+      O Answer{{"status", "ACCEPTED"}, {"summary", std::move(Totals)}};
+      State.addChecks(Answer);
+      outs() << V(std::move(Answer)) << '\n';
       return 0;
     }
     outs() << V(std::move(Request)) << '\n';
