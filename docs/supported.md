@@ -192,6 +192,10 @@ These forms are `UNSUPPORTED` if a value that depends on an undefined value has 
 - The value is in a rewrite file, except in a rewrite with `G_FREEZE` and in the RISC-V slide lowering.
 - An atomic access, a volatile load or a call can read a stored value of this type.
 
+Two more forms with one choice for two lanes are `UNSUPPORTED`, also if the pair is correct. For one `G_FREEZE` in a `G_BUILD_VECTOR` with
+equal operands, changed to a `G_SPLAT_VECTOR`, the reason is `unsupported vector profile`. For a `G_BUILD_VECTOR` or a `G_SHUFFLE_VECTOR` that
+reads one `IMPLICIT_DEF` two times, the reason can be `requires single-block effect-free SSA`.
+
 For selected AArch64 register transfers, there is no counterexample that needs one undefined byte of the old side in two places. A rewrite file with
 a `G_ANYEXT` matches only lowerings that use its result one time, or that replace its high bits.
 
@@ -471,6 +475,7 @@ functions, no blocks and no physical registers. To check a real MIR file, use
 | Fast-math flags | `nnan` on `G_FNEG`, `G_FABS`, `G_FCOPYSIGN`, `G_FPEXT`, `G_FPTRUNC` and some minimum, maximum and clamp operations. `ninf` on `G_FNEG` and `G_FABS`. The second path has more flags, see [fast-math flags](#fast-math-flags). |
 | Vector floating point | `G_FNEG` and `G_FABS`. Other operations need one of the closed patterns in the [reference](reference.md). |
 | Division | If the divisor is not a constant, the rewrite path usually answers `UNSUPPORTED` with a reason that starts with `unsupported divisor`, and the second path can decide the file. A constant divisor must not be zero. A constant divisor in a vector division must also not be -1 for a signed division. |
+| Correct rewrites without a verdict | The search for a proof is not complete. Examples are `G_ZEXT` changed to `G_SEXT` if a `pre` line says that the sign bit is zero, a new `nuw` on a `G_ADD` that a `pre` line makes true, and `G_UDIV %x, %y` changed to `%x` if a `pre` line says that `%y` is 0 or 1. The direction is `UNKNOWN` with the reason `neither proof nor counterexample checked`. |
 | Memory, calls, control flow | Not supported. For an instruction with a memory operand, the reason starts with `unsupported rewrite effect` and the opcode. |
 | Size | At most 16 inputs, 16 input lanes, 64 result lanes and 256 KiB of text. Usually at most 64 operations after the tool expands flags and vector lanes. A file over a limit is `UNSUPPORTED`, and the reason names the limit. If the second path describes the file with one rule, that rule also has at most 16 input lanes and 64 operations. |
 | Dead instructions | Not permitted. The result of each instruction must be used. |
@@ -674,7 +679,9 @@ These limits also apply:
   changes the control flow usually gets no verdict. A function with floating-point operations has
   [separate limits](#floating-point-functions-with-blocks-loads-or-stores).
 - **Instruction selection.** AMDGPU and AArch64 have a small number of patterns that
-  compare generic MIR with selected instructions. RISC-V has none.
+  compare generic MIR with selected instructions. RISC-V has none. For AArch64, another function with selected instructions is
+  `UNSUPPORTED` with the reason `unsupported AArch64 selection or physical register boundary`. An example is code for a CPU without the
+  feature `fullfp16` that changes each lane of a `<4 x f16>` to `f32`, rounds it with `G_FRINT` and changes it back.
 - **Register bank selection on AMDGPU.** The model of a function is about one active lane. A register with the bank `VGPR` or `VCC`
   has a value for each lane. A register with the bank `SGPR` has one value for the wave, so the tool must see that each lane calculates
   the same value. An instruction can have a result with the bank `SGPR` only if it obeys two conditions:
@@ -1319,6 +1326,10 @@ from 0 to 128 bytes. The tool can prove that loads and stores are a correct lowe
   `G_MEMCPY_INLINE` only on the new side, is always `UNKNOWN`. If both sides have the
   opcode, it is in the [preservation tier](#operations-without-a-bit-exact-meaning).
 - **The operand for a tail call has no effect** on the verdict.
+- **Some lowerings of a library call are `UNKNOWN`.** If an argument of the call has an attribute such as `align 4` in the LLVM IR, the
+  [facts of the LLVM IR part](#facts-of-the-llvm-ir-part) do not permit a counterexample, and the proof is not always found. The
+  reason then names the attribute. A wrong lowering of a copy between two address spaces can be `UNKNOWN` with the reason
+  `kernel did not discharge the complete claim`.
 - **The time increases with the number of parts.** A copy of 64 bytes in 4 parts gets
   a proof. A copy of 128 bytes gets a proof in 2 parts, but in 8 parts it can reach
   the time limit and give `TIMEOUT`.

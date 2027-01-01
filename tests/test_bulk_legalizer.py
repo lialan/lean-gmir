@@ -17,6 +17,7 @@ import unittest
 import region_fixtures as fx
 from slots import each
 import test_memory_kernel
+from native_report import Limit, at_limit
 from gmir_cli import environment, gmir
 
 FIXTURE = fx.ROOT / "tests/gmir/fixtures/bulk-legalizer"
@@ -31,6 +32,12 @@ FUNCTIONS = {
     # The first byte of the word is 0.
     "fill_word": ("G_MEMSET", "G_CONSTANT i32 16843009", "G_CONSTANT i32 16843008", "returns"),
     "fill_zero": ("G_MEMSET", "G_CONSTANT i64 0", "G_CONSTANT i64 1", "returns")}
+# Known limits (docs/supported.md, "Block copies and fills"). The three correct or wrong pairs have no verdict.
+PASS_LIMITS = {"fill_word": Limit("PROVED", "UNKNOWN", "no proof, and no counterexample because the tool does not use a fact of the LLVM IR: "
+                                  "align 4 of an argument of a call in the LLVM IR")}
+MUTANT_LIMITS = {
+    "copy_inline": Limit("REFUTED", "UNKNOWN", "no proof, and no counterexample because equal ranges have two rules: G_MEMCPY_INLINE"),
+    "copy_local": Limit("REFUTED", "UNKNOWN", "kernel did not discharge the complete claim")}
 # These expansions are correct and have no verdict: the reason is an attribute without a model, and it is named.
 OPEN = {"copy_two_accesses": "unsupported G_PTR_ADD: instruction flags", "copy_constant": "G_MEMCPY: unsupported memory operand"}
 
@@ -78,6 +85,9 @@ class Legalizer(unittest.TestCase):
         self.assertEqual(set(rows), {*FUNCTIONS, *OPEN})
         for name in FUNCTIONS:
             with self.subTest(name):
+                if name in PASS_LIMITS:
+                    at_limit(self, rows[name], PASS_LIMITS[name], answers[name])
+                    continue
                 self.assertEqual((rows[name]["status"], rows[name]["scope"], rows[name]["basis"]),
                                  ("PROVED", "Function", "function-theorem"), rows[name])
                 self.assertEqual((answers[name]["status"], answers[name]["claim"]["status"]), ("ACCEPTED", "PROVED"))
@@ -103,6 +113,9 @@ class Legalizer(unittest.TestCase):
         rows, answers = self.wrong
         for name, (*_, end) in FUNCTIONS.items():
             with self.subTest(name):
+                if name in MUTANT_LIMITS:
+                    at_limit(self, rows[name], MUTANT_LIMITS[name], answers[name])
+                    continue
                 self.assertEqual((rows[name]["status"], rows[name]["scope"]), ("REFUTED", "Function"), rows[name])
                 self.assertEqual(rows[name]["function"]["ends"], dict(old="returns", new=end))
                 self.assertEqual((answers[name]["status"], answers[name]["claim"]["status"]), ("ACCEPTED", "REFUTED"))

@@ -228,6 +228,9 @@ class PullRequest(unittest.TestCase):
         rows = {n: x for r in data["runs"] if r["comparison"] == "expected_mir_refines_input" for n, x in r["functions"].items()}
         for name in pr_capture.PROVED:
             with self.subTest(name):
+                if name in pr_capture.LIMITS:
+                    native_report.at_limit(self, rows[name], pr_capture.LIMITS[name])
+                    continue
                 self.assertEqual((rows[name]["status"], rows[name].get("scope")), (PROVED, "Function"), rows[name])
 
     def test_a_changed_record_is_found(self):

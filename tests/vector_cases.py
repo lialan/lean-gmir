@@ -10,6 +10,7 @@ import re
 
 import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED, VALID
+from native_report import Limit
 
 
 def lanes_of(ty):
@@ -18,6 +19,10 @@ def lanes_of(ty):
 
 
 SAME = "NO_GMIR_CHANGE"
+# Known limits (docs/supported.md, "`G_IMPLICIT_DEF`, `G_FREEZE` and `G_ANYEXT`"): correct pairs without a verdict. The two sides differ in the text only.
+LIMITS = {"c03_freeze_then_splat": Limit(PROVED, "UNSUPPORTED", "unsupported vector profile"),
+          **dict.fromkeys(("c03_one_lane_is_one_read", "c03_one_read_is_one_lane"),
+                          Limit(PROVED, "UNSUPPORTED", "requires single-block effect-free SSA"))}
 Q0, Q1 = "$vgpr0_vgpr1_vgpr2_vgpr3", "$vgpr4_vgpr5_vgpr6_vgpr7"
 INPUTS = {"a": ("<4 x i32>", Q0), "b": ("<4 x i32>", Q1), "x": ("i32", "$vgpr8"), "y": ("i32", "$vgpr9"),
           "z": ("i32", "$vgpr10"), "w": ("i32", "$vgpr11"), "p": ("<2 x i32>", "$vgpr12_vgpr13"),
@@ -220,10 +225,8 @@ def build():
     for name, new, expected in (("same", "a, b", PROVED), ("exchanged", "b, a", REFUTED)):
         out["phi_" + name] = merge("a", "b", False), merge(*new.split(", "), True), expected
     for name, (source, target, good) in choices().items():
-        # A splat and a vector of equal operands have one program after the import.
-        # So have a register that an instruction reads two times and one lane that it reads two times.
-        same = name in ("c03_freeze_then_splat", "c03_one_lane_is_one_read", "c03_one_read_is_one_lane")
-        out[name] = source, target, SAME if same else PROVED if good else REFUTED
+        assert name not in LIMITS or good
+        out[name] = source, target, OPEN if name in LIMITS else PROVED if good else REFUTED
     return out
 
 

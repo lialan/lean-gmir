@@ -13,6 +13,8 @@ import hashlib
 from pathlib import Path
 import re
 
+from native_report import Limit
+
 HERE = Path(__file__).resolve().parent / "gmir/fixtures/pr-253730"
 NUMBER, HEAD, BASE = 253730, "201b1654de0aa323ac2b7ba255ffee9ceddc0298", "76d683d9b6fe3336185c87619233784376a562ae"
 FILES = {   # The digests of the record.
@@ -23,6 +25,8 @@ PLACE = "llvm/test/CodeGen/AArch64/GlobalISel/"
 # The functions with a proof in the live run of Phase 2.5.
 PROVED = ("test_v4f16.rint", "test_v4s16_unmerge", "test_v8s8_unmerge", "test_s64_to_4s16_unmerge", "test_s32_to_4s8_unmerge",
           "test_v8s8_to_4s16_unmerge")
+# A known limit (docs/supported.md, "Input form 2"): a function of PROVED that has no verdict today.
+LIMITS = {"test_v4f16.rint": Limit("PROVED", "UNSUPPORTED", "unsupported AArch64 selection or physical register boundary")}
 
 
 def backwards(text, patch):

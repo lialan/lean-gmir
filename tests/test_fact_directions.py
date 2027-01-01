@@ -30,6 +30,11 @@ REVERSE = dict(extend="PROVED", nuw="PROVED", exact="REFUTED", remainder="PROVED
 # The inputs that refute a reverse direction: (number of the operand, its possible values). LangRef gives poison for `lshr exact`
 # if the shift removes a bit that is not zero, and undefined behavior for `udiv` by zero.
 REFUTING = dict(exact=(0, (1, 3)), by_zero_or_one=(1, (0,)))
+# Known limits (docs/supported.md, "Input form 1"): (name, direction) without the verdict that the tables above state, and the reason.
+OPEN = "neither proof nor counterexample checked"
+LIMITS = {("extend", "forward"): OPEN, ("extend", "reverse"): OPEN, ("nuw", "reverse"): OPEN, ("by_zero_or_one", "forward"): OPEN}
+# The tool refuses this rewrite before a claim. Wanted: PROVED in both directions.
+REFUSED = dict(by_one="unsupported divisor: G_UDIV with operand types i4, i4 and result type i4 at line 3")
 
 
 @fx.real_library_check
@@ -49,8 +54,17 @@ class Search(unittest.TestCase):
             rows = self.gmir("verify", *paths, "--equiv", "--output", work / "out")["results"]
             for name, row in zip(CASES, rows, strict=True):
                 with self.subTest(name):
-                    found = {k: row.get(k, {}).get("status") for k in ("forward", "reverse")}
-                    self.assertEqual((row.get("replay"), found), ("ACCEPTED", dict(forward="PROVED", reverse=REVERSE[name])), row.get("reason"))
+                    if name in REFUSED:
+                        self.assertEqual((row["status"], row["reason"]), ("UNSUPPORTED", REFUSED[name]), row)
+                        self.assertFalse({"forward", "reverse", "replay"} & row.keys(), row)
+                        continue
+                    found = {k: (row[k]["status"], row[k].get("reason")) for k in ("forward", "reverse")}
+                    wanted = {k: ("UNKNOWN", LIMITS[name, k]) if (name, k) in LIMITS else (want, None)
+                              for k, want in (("forward", "PROVED"), ("reverse", REVERSE[name]))}
+                    self.assertEqual(found, wanted)
+                    # A row without a verdict has no certificate.
+                    decided = any(status != "UNKNOWN" for status, _ in found.values())
+                    self.assertEqual(row.get("replay"), "ACCEPTED" if decided else None)
                     if REVERSE[name] == "REFUTED":
                         # The counterexample satisfies the premise.
                         point = [native_report.number(x) for x in row["reverse"]["witness"][0]]

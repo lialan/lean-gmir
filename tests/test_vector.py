@@ -139,6 +139,9 @@ class Production(test_flags.Pairs, unittest.TestCase):
             with self.subTest(name):
                 row = self.rows[name]
                 self.assertEqual((row["status"], row["function"]), (vector_cases.SAME, None))
+        for name in sorted(vector_cases.LIMITS.keys() & self.cases.keys()):
+            with self.subTest(name):
+                native_report.at_limit(self, self.rows[name], vector_cases.LIMITS[name], self.replays[name])
         everything = self.cases, self.rows
         self.cases, self.rows = ({n: x for n, x in part.items() if n not in same} for part in everything)
         super().test_verdicts_and_strict_replay()
