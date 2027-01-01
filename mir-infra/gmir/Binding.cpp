@@ -3295,8 +3295,9 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                 field(old.mi(1), "memory") == field(now.mi(1), "memory");
   s.memory |= s.Reads;
   if ((s.choice && s.memory && !ReadFP) ||
-      (s.Division && (s.choice || (s.memory && !s.OrderedStores))))
+      (s.Division && s.memory && !s.OrderedStores))
     return gap("mixed effects");
+  bool DividedChoice = s.Division && s.choice;
   if (Frexp && (s.memory || s.Wave || s.Group || s.Workitem || s.Division))
     return gap("unsupported frexp context");
   if (s.Wave || s.Group || s.Workitem) {
@@ -3551,6 +3552,10 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                 FPCode(old) && FPCode(now);
   if (XLen && HasOperation && BankedDouble(old) && BankedDouble(now))
     s.FPProgram = true;
+  // Only the programs with floating-point sites keep each trap and each choice
+  // of a side in the order of its instructions.
+  if (DividedChoice && !s.FPProgram)
+    return gap("mixed effects");
   if (Selection && !s.FPProgram)
     return gap("unsupported floating selection context");
   if (s.FPProgram && s.choice)
