@@ -869,7 +869,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       }
     }
     A args;
-    unsigned FirstArg = Compare || Opcode == "G_ORC_B" ||
+    unsigned FirstArg = Compare || Opcode == "G_ORC_B" || Opcode == SignScan ||
                                 StringRef(Opcode).starts_with(FrexpPrefix)
                             ? 2
                             : 1;
@@ -1008,6 +1008,16 @@ void emitInstruction(raw_ostream &s, const A &mi) {
       << (op == "G_AMDGPU_FFBH_U32" ? "leading " : "trailing ");
     Read();
     s << ")⟩";
+    return;
+  }
+  if (op == SignScan) {
+    auto Count = ("(.count .sign (.input " +
+                  Twine(integer(arr(arr(mi[4])[0])[2])) +
+                  " : Expr 32) : Expr 32)")
+                     .str();
+    s << ".select (.cmp .eq " << Count
+      << " (.lit 31)) (.lit 0xffffffff) (.bin .add " << Count
+      << " (.lit 1))⟩";
     return;
   }
   if (StringRef Binary = extremeOfThree(op); !Binary.empty()) {

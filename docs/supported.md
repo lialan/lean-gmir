@@ -1047,6 +1047,7 @@ These opcodes have a full meaning. The three columns are the function path of
 | Opcode | Meaning | Function | Interface | Rewrite |
 | --- | --- | --- | --- | --- |
 | `G_AMDGPU_FFBH_U32`, `G_AMDGPU_FFBL_B32` | The number of leading or trailing zeros, and -1 for the input 0. The operand has 32 or 64 bits, and the result has 32 bits. | yes | yes | yes |
+| `G_INTRINSIC` with `llvm.amdgcn.sffbh` | The number of equal bits at the top of a 32-bit value, and -1 for the inputs 0 and -1. The result has 32 bits. Another width is `UNSUPPORTED`. | yes | no | no |
 | `G_AMDGPU_CVT_F32_UBYTE0` to `UBYTE3` | The selected byte of a 32-bit value as an unsigned number, converted to `f32`. The conversion is exact. | yes | yes | yes |
 | `G_AMDGPU_SMIN3`, `G_AMDGPU_SMAX3`, `G_AMDGPU_UMIN3`, `G_AMDGPU_UMAX3` | The minimum or the maximum of three integers of 16 or 32 bits. | yes | yes | yes |
 | `G_AMDGPU_SMED3`, `G_AMDGPU_UMED3` | The median of three integers of 16 or 32 bits. | yes | yes | yes |

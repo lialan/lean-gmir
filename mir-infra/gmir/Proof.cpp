@@ -479,6 +479,20 @@ static bool hasScan(const A &Nodes) {
     return Count == "G_CTLZ" || Count == "G_CTTZ";
   });
 }
+// A selection between all ones and a successor of a sign count, as in
+// appendScalar for SignScan.
+static bool hasSignScan(const A &Nodes) {
+  return llvm::any_of(Nodes, [&](const V &Node) {
+    const auto &Args = arr(arr(Node)[2]);
+    if (arr(Node)[0] != "G_SELECT" || arr(Args[1])[0] != "lit" ||
+        arr(Args[1])[2] != "ffffffff" || arr(Args[2])[0] != "n")
+      return false;
+    const auto &Next = arr(Nodes[integer(arr(Args[2])[1])]);
+    if (Next[0] != "G_ADD" || arr(arr(Next[2])[0])[0] != "n")
+      return false;
+    return arr(Nodes[integer(arr(arr(Next[2])[0])[1])])[0] == "G_CTLS";
+  });
+}
 void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
                const A *FreezeInputs, bool DefinedEntry) {
   bool Coins = CoinCount != 0;
@@ -649,6 +663,13 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
     | exact AMDGPUGMIR.zero_poison_forward true _
     | exact (Count.dropZeroPoison _).1
     | exact (Count.dropZeroPoison _).2
+)";
+  if (hasSignScan(array(Dag, "nodes")))
+    S << R"(
+  all_goals try
+    simp only [rewrite, Expr.eval, AMDGPUGMIR.signScan_select, AMDGPUGMIR.signScan_cap]
+    try simp (disch := first | decide | rfl) only [AMDGPUGMIR.sign_extend]
+    exact Refines.refl _
 )";
   S << R"(
   all_goals simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval)";
@@ -1055,6 +1076,16 @@ unsigned emitExpansions(raw_ostream &S, const O &Binding, const A &Programs) {
         S << " : Inst).e.eval e = AMDGPUGMIR.scan " << Low << " (e.read "
           << Width << " " << Src[2] << ") :=\n  AMDGPUGMIR.scan_select " << Low
           << " _\n";
+        continue;
+      }
+      if (Op == SignScan) {
+        if (!Seen.emplace(Op, 32).second)
+          continue;
+        S << "theorem expansion" << Count++ << " (e : Env) : (";
+        emitInstruction(S, Inst);
+        S << " : Inst).e.eval e = AMDGPUGMIR.signScan (e.read 32 "
+          << integer(arr(arr(Inst[4])[0])[2])
+          << ") :=\n  AMDGPUGMIR.signScan_select _\n";
         continue;
       }
       if (isIntegerMedian(Op) || !extremeOfThree(Op).empty()) {

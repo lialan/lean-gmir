@@ -133,4 +133,135 @@ theorem zero_poison_reverse (low : Bool) (w : Nat) :
     ¬ Refines (Op.umin.eval (scan low x) (.val (BitVec.ofNat 32 w))) ((poisonOp low).eval x) := by
   cases low <;> simp [scan_zero, poisonOp, Count.eval, Op.eval, strict, Refines]
 
+/-- The word of `signScan` before the count: a negative word is complemented. -/
+def foldSign (x : BitVec w) : BitVec w := if x.msb then ~~~x else x
+
+/-- llvm.amdgcn.sffbh, V_FFBH_I32 and S_FLBIT_I32: the number of equal bits at
+    the top, and all ones if every bit of the word is equal to the sign bit. -/
+def signScan (x : Value 32) : Value 32 :=
+  match x with
+  | .poison => .poison
+  | .val x => scan false (.val (foldSign x))
+
+/-- The decomposition into a count of the redundant sign bits. -/
+theorem signScan_select (x : Value 32) :
+    choose (compareVal .eq (Count.sign.eval x : Value 32) (.val 31#32)) (.val 0xffffffff#32)
+      (Op.add.eval (Count.sign.eval x) (.val 1#32)) = signScan x := by
+  cases x with
+  | poison => rfl
+  | val a =>
+    have e : (Count.sign.eval (.val a) : Value 32) = .val ((foldSign a).clz - 1) := by
+      simp [Count.eval, foldSign]
+    rw [e]
+    by_cases hz : foldSign a = 0
+    · simp [signScan, scan, hz, compareVal, choose, BitVec.ofBool]
+    · have hn : (foldSign a).clz - 1#32 ≠ 31#32 := by
+        intro hc
+        apply hz
+        apply BitVec.clz_eq_iff_eq_zero.mp
+        rw [← BitVec.sub_add_cancel (foldSign a).clz 1#32, hc]
+        rfl
+      have hz' : foldSign a ≠ 0#32 := hz
+      simp [signScan, scan, hz', compareVal, choose, BitVec.ofBool, hn, Op.eval, add, strict,
+        BitVec.sub_add_cancel]
+
+/-- legalizeCTLS caps the scan at the word width and subtracts one. -/
+theorem signScan_cap (x : Value 32) :
+    Op.sub.eval (Op.umin.eval (signScan x) (.val 32#32)) (.val 1#32) = Count.sign.eval x := by
+  cases x with
+  | poison => rfl
+  | val a =>
+    have e : (Count.sign.eval (.val a) : Value 32) = .val ((foldSign a).clz - 1) := by
+      simp [Count.eval, foldSign]
+    have cap := scan_cap false (.val (foldSign a)) (.inl rfl)
+    rw [e]
+    change Op.sub.eval (Op.umin.eval (scan false (.val (foldSign a))) (.val (BitVec.ofNat 32 32))) _ = _
+    rw [cap]
+    simp [countOp, Count.eval, Op.eval, sub, strict]
+
+theorem signScan_poison (x : Value 32) : signScan x = .poison ↔ x = .poison := by
+  cases x <;> simp [signScan, scan]
+
+/-- The leading zeros of a wider register are those of the word and the added bits. -/
+theorem clz_widen {v w : Nat} (pos : 0 < v) (le : v ≤ w) (x : BitVec v) :
+    (x.setWidth w).clz.toNat = x.clz.toNat + (w - v) := by
+  have e : (x.setWidth w).toNat = x.toNat := BitVec.toNat_setWidth_of_le le
+  by_cases z : x = 0#v
+  · subst z
+    have a : ∀ n, (0#n).clz.toNat = n := fun n => by
+      have h : (0#n).clz = BitVec.ofNat n n := BitVec.clz_eq_iff_eq_zero.mpr rfl
+      rw [h, BitVec.toNat_ofNat, Nat.mod_eq_of_lt Nat.lt_two_pow_self]
+    rw [BitVec.setWidth_zero, a, a]
+    omega
+  · have nz : x.setWidth w ≠ 0#w := fun h => z (BitVec.eq_of_toNat_eq (by
+      have := congrArg BitVec.toNat h
+      simpa [e] using this))
+    have lo := BitVec.two_pow_sub_clz_le_toNat_of_ne_zero pos z
+    have hi := BitVec.toNat_lt_two_pow_sub_clz (x := x)
+    have lo' := BitVec.two_pow_sub_clz_le_toNat_of_ne_zero (by omega) nz
+    have hi' := BitVec.toNat_lt_two_pow_sub_clz (x := x.setWidth w)
+    rw [e] at lo' hi'
+    have a := (Nat.pow_lt_pow_iff_right (by decide : 1 < 2)).mp (Nat.lt_of_le_of_lt lo hi')
+    have b := (Nat.pow_lt_pow_iff_right (by decide : 1 < 2)).mp (Nat.lt_of_le_of_lt lo' hi)
+    have c := BitVec.lt_def.mp (BitVec.clz_lt_iff_ne_zero.mpr z)
+    have d := BitVec.lt_def.mp (BitVec.clz_lt_iff_ne_zero.mpr nz)
+    have small : ∀ n, n % 2 ^ n = n := fun n => Nat.mod_eq_of_lt Nat.lt_two_pow_self
+    simp only [BitVec.natCast_eq_ofNat, BitVec.toNat_ofNat, small] at c d
+    omega
+
+theorem foldSign_extend {v : Nat} (le : v ≤ 32) (x : BitVec v) :
+    foldSign (x.signExtend 32) = (foldSign x).setWidth 32 := by
+  rcases Nat.eq_zero_or_pos v with rfl | pos
+  · rw [BitVec.eq_nil x]; decide
+  · have m : (x.signExtend 32).msb = x.msb := by
+      rw [BitVec.msb_signExtend]
+      split
+      · next h =>
+        obtain rfl : v = 32 := Nat.le_antisymm le h
+        simp [BitVec.msb]
+      · rfl
+    unfold foldSign
+    rw [m]
+    cases h : x.msb
+    · simpa using BitVec.signExtend_eq_setWidth_of_msb_false h
+    · simp only [ite_true]
+      rw [BitVec.signExtend_eq_not_setWidth_not_of_msb_true h, BitVec.not_not]
+
+/-- The sign count of a narrow value through its extension to a register. -/
+theorem sign_extend {v : Nat} {c : BitVec 32} (pos : 0 < v) (le : v ≤ 32)
+    (hc : c = BitVec.ofNat 32 (32 - v)) (x : Value v) :
+    Op.sub.eval (Count.sign.eval (resizeVal true x : Value 32)) (.val c) = Count.sign.eval x := by
+  cases x with
+  | poison => rfl
+  | val a =>
+    have m : (foldSign a).msb = false := by
+      unfold foldSign
+      cases h : a.msb <;> simp [h, pos]
+    have one : 0 < (foldSign a).clz.toNat := by
+      refine Nat.pos_of_ne_zero fun z => ?_
+      have := (BitVec.clz_eq_zero_iff pos).mp z
+      have hi := BitVec.msb_eq_false_iff_two_mul_lt.mp m
+      rw [show 2 ^ v = 2 * 2 ^ (v - 1) by rw [← Nat.pow_succ']; congr 1; omega] at hi
+      omega
+    have wide := clz_widen pos le (foldSign a)
+    rw [← foldSign_extend le a] at wide
+    have cap := BitVec.le_def.mp (BitVec.clz_le (x := foldSign a))
+    have pow : v < 2 ^ v := Nat.lt_two_pow_self
+    have bound : 2 ^ v ≤ 2 ^ 32 := Nat.pow_le_pow_right (by decide) le
+    have eval : ∀ {u : Nat} (b : BitVec u), (Count.sign.eval (.val b) : Value 32) =
+        .val (((foldSign b).clz - 1#u).setWidth 32) := fun _ => rfl
+    simp only [resizeVal, ite_true, eval]
+    simp only [Op.eval, sub, strict]
+    apply congrArg Value.val
+    apply BitVec.eq_of_toNat_eq
+    subst hc
+    simp only [BitVec.natCast_eq_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt pow] at cap
+    have one' : (1#v).toNat = 1 := by
+      rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (Nat.one_lt_two_pow (by omega))
+    have inner : (2 ^ v - 1 + (foldSign a).clz.toNat) % 2 ^ v = (foldSign a).clz.toNat - 1 := by
+      rw [show 2 ^ v - 1 + (foldSign a).clz.toNat = (foldSign a).clz.toNat - 1 + 2 ^ v by omega,
+        Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+    simp only [BitVec.toNat_sub, BitVec.toNat_setWidth, BitVec.toNat_ofNat, one', wide, inner]
+    omega
+
 end GMIR.AMDGPUGMIR

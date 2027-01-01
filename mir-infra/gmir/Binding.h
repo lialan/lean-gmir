@@ -137,6 +137,10 @@ inline bool isIntToFP(StringRef Op) {
 inline bool isScan(StringRef Op) {
   return Op == "G_AMDGPU_FFBH_U32" || Op == "G_AMDGPU_FFBL_B32";
 }
+// llvm.amdgcn.sffbh without flags. "v_ffbh_i32, as opposed to v_ffbh_u32"
+// (IntrinsicsAMDGPU.td). V_FFBH_I32 and S_FLBIT_I32 select it in each
+// generation. The value is AMDGPUGMIR.signScan.
+inline constexpr StringLiteral SignScan = "G_INTRINSIC:llvm.amdgcn.sffbh";
 // The generic operation of an integer minimum or maximum of three values:
 // AMDGPUGMIR.smin3, smax3, umin3 and umax3.
 inline StringRef extremeOfThree(StringRef Op) {

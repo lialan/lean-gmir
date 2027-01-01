@@ -275,6 +275,10 @@ std::string scalarOp(const O &MI) {
         obj(Ops[1]).getString("intrinsic") == "llvm.riscv.orc.b" &&
         obj(Ops[1]).getInteger("intrinsicID") == Intrinsic::riscv_orc_b)
       return "G_ORC_B";
+    if (Ops.size() == 3 &&
+        obj(Ops[1]).getString("intrinsic") == "llvm.amdgcn.sffbh" &&
+        obj(Ops[1]).getInteger("intrinsicID") == Intrinsic::amdgcn_sffbh)
+      return SignScan.str();
   }
   if (Op == "G_IS_FPCLASS") {
     const auto &Operands = array(MI, "operands");
@@ -454,6 +458,16 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
                       A(widths), A(args));
     return push("G_SELECT", A(widths),
                 A{Zero, A{"lit", 32, "ffffffff"}, Count});
+  }
+  // AMDGPUGMIR.signScan_select: one more than the count of the redundant sign
+  // bits, and all ones if each bit is equal to the sign bit.
+  if (op == SignScan) {
+    auto Count = push("G_CTLS", A(widths), A(args));
+    auto Equal =
+        push("G_ICMP:eq", A{1}, A{Count, A{"lit", 32, "0000001f"}});
+    auto Next = push("G_ADD", A(widths), A{Count, A{"lit", 32, "00000001"}});
+    return push("G_SELECT", A(widths),
+                A{Equal, A{"lit", 32, "ffffffff"}, Next});
   }
   // AMDGPUGMIR.byte_value: the byte and its exact conversion.
   if (auto Byte = convertedByte(op)) {

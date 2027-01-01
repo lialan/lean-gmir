@@ -808,9 +808,10 @@ struct Scalar {
       bool Div = isDivision(n.op) || DivRem;
       bool Lane = Wave && n.op == "G_INTRINSIC_CONVERGENT";
       bool Part = StringRef(op).starts_with(FrexpPrefix);
-      bool Context = !Part && (Group || Workitem) && n.op == "G_INTRINSIC";
+      bool Context = (Group || Workitem) && op == "G_INTRINSIC";
       bool TP = ThreadPointer && op == "G_INTRINSIC";
       bool Orc = XLen && op == "G_ORC_B";
+      bool Sffbh = gpu && op == SignScan;
       // Compare the full representation only for integral pointers in the
       // same address space. The lane and width checks still apply below.
       bool PointerEquality = false;
@@ -824,7 +825,7 @@ struct Scalar {
       bool ScalarBFE = Banked && (n.op == "S_BFE_I32" || n.op == "S_BFE_U32");
       bool SetPC = IsReturn && n.op == "S_SETPC_B64_return";
       if ((Site || Store || Load || Div || Lane || Context || Part || Frexp ||
-           Orc || TP || SetPC || ScalarBFE) &&
+           Orc || Sffbh || TP || SetPC || ScalarBFE) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
            flag(mi, "debug") || flag(mi, "load") != Load ||
            flag(mi, "store") != Store || flag(mi, "call") ||
@@ -937,7 +938,7 @@ struct Scalar {
                    j + 1 == a.size() && o.getString("imm") &&
                    !num(o, "targetFlags")) {
           continue;
-        } else if ((Context || Lane || Part || Orc || TP) && j == 1 &&
+        } else if ((Context || Lane || Part || Orc || Sffbh || TP) && j == 1 &&
                    o.getString("intrinsic") && o.getInteger("intrinsicID") &&
                    !num(o, "targetFlags")) {
           continue;
@@ -1626,6 +1627,14 @@ struct Scalar {
             (w != 32 && w != 64) || w > XLen)
           return fail("unsupported RISC-V intrinsic or type");
         ref = appendScalar(nodes, op, A{w}, A{values.at(*Src)});
+      } else if (Sffbh) {
+        auto Src = obj(a[2]).getInteger("vreg");
+        if (!Src || !values.count(*Src) || !IntegerOperands.count(*Src) ||
+            !IntegerOperands.count(d) || Count != 1 || w != 32 ||
+            Shapes.at(*Src).Count != 1 || width.at(*Src) != 32)
+          return fail("llvm.amdgcn.sffbh requires an operand and a result of "
+                      "32 bits");
+        ref = appendScalar(nodes, op, A{32}, A{values.at(*Src)});
       } else if (TP) {
         if (Count != 1 || w != XLen || !FullIndexPointers.count(d) ||
             pointers.at(d) != 0 || a.size() != 2 || num(mi, "flags") ||
@@ -3113,7 +3122,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
           s.Group = true;
         else if (StringRef(scalarOp(*G, I)).starts_with(FrexpPrefix))
           Frexp = true;
-        else
+        else if (scalarOp(*G, I) != SignScan)
           return gap("unsupported AMDGPU intrinsic");
       }
       if ((gpu || AArch64) && N.op == "COPY") {
