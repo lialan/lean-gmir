@@ -51,7 +51,7 @@ std::optional<V> ScalarEffects::scan(Scalar &S, const Graph &Old,
           S.Group = true;
         else if (StringRef(scalarOp(*G, I)).starts_with(FrexpPrefix))
           Frexp = true;
-        else
+        else if (scalarOp(*G, I) != SignScan)
           return gap("unsupported AMDGPU intrinsic");
       }
       if ((AMDGPU || AArch64) && N.op == "COPY") {
