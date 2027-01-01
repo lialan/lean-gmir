@@ -24,16 +24,28 @@ bool isOpaqueFunction(StringRef Op) {
 // Each intrinsic here is a PureIntrinsic in IntrinsicsAMDGPU.td: it does not
 // access memory, has no side effect and is not convergent. Its result depends
 // only on the operands, the CPU and the floating-point mode. Do not add an
-// intrinsic that reads another state or another lane.
-static bool isOpaqueIntrinsic(const O &MI) {
+// intrinsic that reads another state or another lane. Some have steps in
+// Expand.cpp, and a function gets here only if these steps have no binding. The
+// two sides are bound together, so both have the steps or neither has them.
+static const O *opaqueIntrinsic(const O &MI) {
+  if (str(MI, "mnemonic") != "G_INTRINSIC")
+    return nullptr;
   const auto &Ops = array(MI, "operands");
-  if (str(MI, "mnemonic") != "G_INTRINSIC" || Ops.size() < 2)
-    return false;
-  switch (obj(Ops[1]).getInteger("intrinsicID").value_or(0)) {
+  auto It = llvm::find_if(
+      Ops, [](const V &Op) { return obj(Op).get("intrinsicID") != nullptr; });
+  if (It == Ops.end())
+    return nullptr;
+  switch (num(obj(*It), "intrinsicID")) {
   case Intrinsic::amdgcn_cos:
+  case Intrinsic::amdgcn_div_fixup:
+  case Intrinsic::amdgcn_div_fmas:
+  case Intrinsic::amdgcn_div_scale:
   case Intrinsic::amdgcn_exp2:
   case Intrinsic::amdgcn_fdiv_fast:
   case Intrinsic::amdgcn_fma_legacy:
+  case Intrinsic::amdgcn_fmed3:
+  case Intrinsic::amdgcn_fmul_legacy:
+  case Intrinsic::amdgcn_fract:
   case Intrinsic::amdgcn_log:
   case Intrinsic::amdgcn_rcp:
   case Intrinsic::amdgcn_rcp_legacy:
@@ -41,22 +53,28 @@ static bool isOpaqueIntrinsic(const O &MI) {
   case Intrinsic::amdgcn_rsq_clamp:
   case Intrinsic::amdgcn_sin:
   case Intrinsic::amdgcn_sqrt:
-    return true;
+    return &obj(*It);
   default:
-    return false;
+    return nullptr;
   }
 }
 static bool isOpaqueValue(const O &MI) {
   return isOpaqueFunction(str(MI, "mnemonic")) || isApproximate(MI) ||
-         isOpaqueIntrinsic(MI);
+         opaqueIntrinsic(MI);
 }
 
 // A named register can be the mode register, and a target intrinsic can write
-// it.
-static bool changesFPMode(StringRef Op) {
+// it. The legalizer of AMDGPU writes it with S_SETREG_IMM32_B32 or
+// S_DENORM_MODE, which define $mode.
+static bool changesFPMode(const O &MI) {
+  auto Name = str(MI, "mnemonic");
+  StringRef Op = Name;
   return Op.starts_with("G_SET_") || Op.starts_with("G_RESET_") ||
-         Op == "G_WRITE_REGISTER" ||
-         Op == "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS";
+         Op == "G_WRITE_REGISTER" || Op == "G_INTRINSIC_W_SIDE_EFFECTS" ||
+         Op == "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS" ||
+         llvm::any_of(array(MI, "operands"), [](const V &Arg) {
+           return obj(Arg).getString("phys") == "MODE" && flag(obj(Arg), "def");
+         });
 }
 // The other instructions run only in the active lanes. Some intrinsics write
 // the execution mask, for example llvm.amdgcn.init.exec. Accept only the
@@ -166,12 +184,15 @@ struct Side {
       if (auto Imm = Op.getString("imm"))
         OS << " " << *Imm;
       else if (auto Intrinsic = Op.getString("intrinsic")) {
-        bool Pure = isOpaqueIntrinsic(MI);
+        bool Pure = opaqueIntrinsic(MI);
         if (!Pure && !keepsExecutionMask(*Intrinsic))
           return fail(I, *Intrinsic + " can have an effect without a model");
         OS << " " << *Intrinsic << "#" << num(Op, "intrinsicID");
         // The instruction that computes the result is different for each CPU,
         // and it reads the mode register.
+        // V_DIV_FIXUP_F16 also reads the bit FP16_OVFL, which the facts do not
+        // have. Both sides start with an equal bit, and bindOpaque refuses a
+        // function that writes the mode register.
         if (Pure) {
           const auto &Mode = object(G.facts, "amdgpu");
           OS << " " << str(G.facts, "cpu");
@@ -337,6 +358,26 @@ struct Side {
     }
   }
 
+  // The name has each immediate but not its place. So only div.scale can have
+  // one, and it must be the last operand. IntrinsicsAMDGPU.td: div.scale has a
+  // second result with one bit, and div.fmas a last operand with one bit.
+  bool intrinsicOperands(unsigned I, unsigned ID, ArrayRef<unsigned> Defs,
+                         ArrayRef<unsigned> Uses) const {
+    const auto &Ops = array(G.mi(I), "operands");
+    bool Scale = ID == Intrinsic::amdgcn_div_scale;
+    if (Defs.size() != (Scale ? 2 : 1) ||
+        Ops.size() != Defs.size() + 1 + Uses.size() + Scale)
+      return false;
+    auto IsFlag = [&](unsigned Reg) {
+      return Shapes.at(Reg).Count == 1 && Shapes.at(Reg).Width == 1;
+    };
+    if (ID == Intrinsic::amdgcn_div_fmas)
+      return Uses.size() == 4 && IsFlag(Uses[3]);
+    auto Choice = obj(Ops.back()).getString("imm");
+    return !Scale || (Uses.size() == 2 && IsFlag(Defs[1]) &&
+                      (Choice == "0" || Choice == "1"));
+  }
+
   template <typename T> bool apply(unsigned I, T Number) {
     std::string Name;
     std::vector<unsigned> Defs, Uses;
@@ -358,22 +399,26 @@ struct Side {
         return fail(I, "unsupported operands");
       Name += " " + Types.at(Uses[0]) + " " + str(G.mi(I), "origin");
     } else if (!Event) {
+      const auto *Target = opaqueIntrinsic(G.mi(I));
+      unsigned ID = Target ? num(*Target, "intrinsicID") : 0;
+      bool Scale = ID == Intrinsic::amdgcn_div_scale;
+      bool Sum = ID == Intrinsic::amdgcn_div_fmas;
       // LLVM applies these operations to each lane. The exponent of G_FPOWI is
       // one scalar for all lanes.
-      if (Defs.size() != (G.nodes[I].op == "G_FSINCOS" ? 2u : 1u) ||
-          Uses.empty())
+      if (Defs.size() != (G.nodes[I].op == "G_FSINCOS" || Scale ? 2u : 1u) ||
+          Uses.empty() || (Target && !intrinsicOperands(I, ID, Defs, Uses)))
         return fail(I, "unsupported operands");
       Lanes = Shapes.at(Defs[0]).Count;
       // IntrinsicsAMDGPU.td gives no meaning to a vector operand.
       if (Lanes != 1 && G.nodes[I].op == "G_INTRINSIC")
         return fail(I, "unsupported vector operand");
       for (unsigned Reg : Defs)
-        if (Types.at(Reg) != Types.at(Defs[0]))
+        if (!Scale && Types.at(Reg) != Types.at(Defs[0]))
           return fail(I, "unsupported operands");
       for (auto [J, Reg] : llvm::enumerate(Uses)) {
-        bool Exponent = J && G.nodes[I].op == "G_FPOWI";
-        if (Exponent ? Shapes.at(Reg).Count != 1
-                     : Types.at(Reg) != Types.at(Defs[0]))
+        bool Single = (J && G.nodes[I].op == "G_FPOWI") || (J == 3 && Sum);
+        if (Single ? Shapes.at(Reg).Count != 1
+                   : Types.at(Reg) != Types.at(Defs[0]))
           return fail(I, "unsupported operands");
         StringRef Type = Types.at(Reg);
         if (Type.consume_front("<"))
@@ -450,22 +495,22 @@ static void annotate(V &Endpoint, const std::vector<Unit> &Units,
 std::optional<OpaquePair> bindOpaque(const Pair &P) {
   Graph Old(P.old), New(P.now);
   OpaquePair Result{P, {}, {}, {}};
-  bool Pure = false, Events = false;
+  bool Pure = false, Events = false, Target = false;
   std::string Writer, User, Access, Division;
   std::set<std::string> Names;
   for (const auto *G : {&Old, &New})
     for (auto [I, N] : llvm::enumerate(G->nodes)) {
       bool Approximate = isApproximate(G->mi(I));
-      bool Intrinsic = isOpaqueIntrinsic(G->mi(I));
+      const auto *Intrinsic = opaqueIntrinsic(G->mi(I));
       Pure |= isOpaqueValue(G->mi(I));
       Events |= isOpaqueEvent(N.op);
+      Target |= Intrinsic != nullptr;
       if (Approximate)
         Names.insert(N.op + " with the flag afn");
       else if (N.op == InBoundsCheck)
         Names.insert("G_PTR_ADD with the flag inbounds");
       else if (Intrinsic)
-        Names.insert(N.op + " " +
-                     str(obj(array(G->mi(I), "operands")[1]), "intrinsic"));
+        Names.insert(N.op + " " + str(*Intrinsic, "intrinsic"));
       else if (isOpaqueFunction(N.op) || isOpaqueEvent(N.op))
         Names.insert(N.op);
       else if (flag(G->mi(I), "load") || flag(G->mi(I), "store") ||
@@ -473,7 +518,7 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
         Access = N.op;
       else if (isDivision(N.op) || isDivRem(N.op) || isFixedDivision(N.op))
         Division = N.op;
-      if (changesFPMode(N.op))
+      if (changesFPMode(G->mi(I)))
         Writer = N.op;
       if (usesFPMode(N.op))
         User = N.op;
@@ -498,6 +543,9 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
     return Refuse(*Names.begin() + " together with a division: " + Division);
   const auto &A0 = obj(P.old), &B0 = obj(P.now);
   const auto &F = object(A0, "facts"), &H = object(B0, "facts");
+  // The MIR parser accepts an intrinsic of AMDGPU on each target.
+  if (Target && (!F.getObject("amdgpu") || !H.getObject("amdgpu")))
+    return Refuse("an intrinsic of AMDGPU on another target");
   // An older snapshot does not record each attribute of an instruction.
   if (snapshotVersion(F) < 17 || snapshotVersion(H) < 17)
     return Refuse("snapshot without the attributes of " + *Names.begin());

@@ -301,11 +301,109 @@ SCALAR = {
     "sine": (*(scalar([*("%r:_(s32) = G_FSIN %x", "G_FENCE 7, 1", "%a:_(s32) = G_FNEG %r"), *change], CALLED) for change in LONG),
              "PROVED", ""),
 }
+# The MIR parser accepts the intrinsics of another target.
+FOREIGN = {name: (*(scalar([f"%a:_(s32) = G_INTRINSIC intrinsic(@llvm.amdgcn.{name}), %x(s32)", *change], CALLED) for change in LONG),
+                  "UNSUPPORTED", "") for name in ("fract", "log")}
 LINUX = dict(head="--- |\n  target triple = \"aarch64-linux-gnu\"\n", tail="...\n")
+
+# These intrinsics have steps for some CPUs, types and flags (mir-infra/tests/amdgpu-intrinsics.py). Without the steps, they are
+# in this tier. The CPU gfx900 has no steps.
+SCALE = "%{}:_(f32), %{}:_(i1) = {}G_INTRINSIC intrinsic(@llvm.amdgcn.div.scale), {}(f32), {}(f32), {}"
+CONDITION = "%t:_(i1) = G_TRUNC %n(i32)"
+WORD = "%e:_(i32) = G_ZEXT %c(i1)"
+
+
+def scale(numerator, value="r", flag="c", flags="", x="%x", y="%y"):
+    return SCALE.format(value, flag, flags, x, y, numerator)
+
+
+def fmas(args="%x, %y, %z, %t", flags=""):
+    return ["%z:_(f32) = G_FNEG %x", CONDITION, target("div.fmas", args, flags=flags)]
+
+
+def quotient(denominator="%y"):
+    """The shape of the lowering of G_FDIV."""
+    return [scale(0, "d", "u"), scale(1, "l", "c"), target("rcp", "%d", "i"), "%q:_(f32) = G_FNEG %i",
+            target("div.fmas", "%l, %d, %q, %c", "s"), target("div.fixup", f"%s, {denominator}, %x")]
+
+
+FIXUP, LEGACY, MEDIAN = (target(name, "%x, %y, %x" if name != "fmul.legacy" else "%x, %y") for name in ("div.fixup", "fmul.legacy", "fmed3"))
+FLAG, BOTH_RESULTS = [("e", "i32")], ["r", ("e", "i32")]
+# The type f16 has no steps on each CPU.
+SMALL = [*HALF, target("fract", "%g", "h", ty="f16"), *RESULT]
+FRACTION = target("fract")
+STEPS = ["%f:_(f32) = G_FFLOOR %x", "%l:_(f32) = G_FSUB %x, %f", "%k1:_(f32) = G_FCONSTANT float 0x3FEFFFFFE0000000",
+         "%c:_(i1) = G_FCMP floatpred(ogt), %l, %k1", "%r:_(f32) = G_SELECT %c, %k1, %l"]
+STEPLESS = {
+    "fract": pair([FRACTION], None, ["r"]),
+    "fract_half": pair(SMALL, None, FLAG),
+    "fract_flags": pair([target("fract", flags="nnan contract ")], None, ["r"]),
+    "legacy": pair([LEGACY], None, ["r"]),
+    "median": pair([MEDIAN], None, ["r"]),
+    "fixup": pair([FIXUP], None, ["r"]),
+    "fmas": pair(fmas(), None, ["r"]),
+    "scale_0": pair([scale(0)], None, ["r"]),
+    "scale_1": pair([scale(1), WORD], None, BOTH_RESULTS),
+    "scale_flags": pair([scale(1, flags="nnan "), WORD], None, BOTH_RESULTS),
+    "scale_merged": pair([scale(1), scale(1, "s", "u"), "%e:_(i32) = G_ZEXT %u(i1)"], [scale(1), WORD], BOTH_RESULTS),
+    "scale_reordered": pair([scale(0), scale(1, "s", "u")], [scale(1, "s", "u"), scale(0)], ["r", "s"]),
+    "quotient": pair(quotient(), None, ["r"]),
+}
+
+
+def changed(old, new, name, outputs=("r",)):
+    return pair(old, new, list(outputs), "UNKNOWN", VALUE + f"G_INTRINSIC llvm.amdgcn.{name}")
+
+
+STEPLESS_OPEN = {
+    "fract_operand": changed([FRACTION], [target("fract", "%y")], "fract"),
+    "fract_added_flag": changed([FRACTION], [target("fract", flags="nnan ")], "fract"),
+    # The tier does not know the value, also if the steps of another CPU are equal to it.
+    "fract_steps": changed(STEPS, [FRACTION], "fract"),
+    "legacy_exchanged": changed([LEGACY], [target("fmul.legacy", "%y, %x")], "fmul.legacy"),
+    "legacy_added_flag": changed([LEGACY], [target("fmul.legacy", "%x, %y", flags="nnan ")], "fmul.legacy"),
+    "median_operand": changed([MEDIAN], [target("fmed3", "%y, %x, %x")], "fmed3"),
+    "median_added_flag": changed([MEDIAN], [target("fmed3", "%x, %y, %x", flags="nnan ")], "fmed3"),
+    "fixup_operand": changed([FIXUP], [target("div.fixup", "%y, %x, %x")], "div.fixup"),
+    "fixup_added_flag": changed([FIXUP], [target("div.fixup", "%x, %y, %x", flags="nnan ")], "div.fixup"),
+    "fmas_operand": changed(fmas(), fmas("%y, %x, %z, %t"), "div.fmas"),
+    "fmas_condition": changed(fmas(), [*fmas("%x, %y, %z, %o")[:2], "%w:_(i1) = G_CONSTANT i1 true", "%o:_(i1) = G_XOR %t, %w",
+                                       fmas("%x, %y, %z, %o")[2]], "div.fmas"),
+    "fmas_added_flag": changed(fmas(), fmas(flags="nnan "), "div.fmas"),
+    "scale_operand": changed([scale(0)], [scale(0, x="%y", y="%x")], "div.scale"),
+    "scale_immediate": changed([scale(0)], [scale(1)], "div.scale"),
+    # The two conditions are equal, but only the steps show it.
+    "scale_immediate_flag": changed([scale(0), WORD], [scale(1), WORD], "div.scale", FLAG),
+    "scale_added_flag": changed([scale(0)], [scale(0, flags="nnan ")], "div.scale"),
+    "scale_wrong_flag": changed([scale(0), scale(1, "s", "u", y="%x"), WORD],
+                                [scale(0), scale(1, "s", "u", y="%x"), "%e:_(i32) = G_ZEXT %u(i1)"], "div.scale", FLAG),
+    "scale_duplicated": pair([scale(0), WORD], [scale(0, flag="u"), scale(0, "s"), WORD], BOTH_RESULTS, "UNKNOWN",
+                             VALUE + "G_INTRINSIC llvm.amdgcn.div.scale"),
+    "quotient_operand": pair(quotient(), quotient("%x"), ["r"], "UNKNOWN", VALUE + "G_INTRINSIC llvm.amdgcn.div.fixup"),
+}
+SETREG = "S_SETREG_IMM32_B32 3, 2305, implicit-def $mode, implicit $mode"
+STEPLESS_REFUSED = {
+    "mode_register": pair([SETREG, scale(0)], [scale(0), SETREG], ["r"], "UNSUPPORTED", "llvm.amdgcn.div.scale: no model for the CPU gfx900"),
+    "mode_register_log": pair([SETREG, LOG], [LOG, SETREG], ["r"], "UNSUPPORTED",
+                              "S_SETREG_IMM32_B32 can change the floating-point mode that G_INTRINSIC uses"),
+    "scale_and_store": pair([scale(0), STORE], None, ["r"], "UNSUPPORTED", "llvm.amdgcn.div.scale: no model for the CPU gfx900"),
+    # LLVM does not check the operands of an intrinsic in a MIR file. The place of an immediate has no meaning here.
+    "immediate_place": pair([target("rcp", "1, %x")], [target("rcp", "%x, 1")], ["r"], "UNSUPPORTED", "unsupported operands"),
+    "fixup_immediate_place": pair([target("div.fixup", "1, %x, %y")], [target("div.fixup", "%x, 1, %y")], ["r"], "UNSUPPORTED",
+                                  "llvm.amdgcn.div.fixup: unsupported operands"),
+    "fract_and_state": pair([FRACTION, target("dispatch.id", "", "q").replace(", ", "").replace("f32", "i32")], None,
+                            ["r", ("q", "i32")], "UNSUPPORTED", "llvm.amdgcn.fract: no model for the CPU gfx900"),
+}
+# The CPU gfx1250 has steps for f32 and not for f16. If one operation has no steps, no operation of the two sides uses its steps.
+PARTIAL = {"fract_types": pair([FRACTION, *SMALL], None, ["r", ("e", "i32")])}
+PARTIAL_OPEN = {"fract_one_side": changed([*STEPS, *SMALL], [FRACTION, *SMALL], "fract", ["r", ("e", "i32")])}
+OLDER = dict(tail=TAIL.replace("gfx1250", "gfx900").replace(' "target-features"="+wavefrontsize32"', ""))
 
 BOTH = {name: {**FUNCTIONS, **EVENTS}[name] for name in ("fsin", "fence", "target_log")}
 
-SETS = (("functions", FUNCTIONS, 0), ("events", EVENTS, 0), ("open", OPEN, 6), ("refused", REFUSED, 3), ("aarch64", SCALAR, 0, LINUX),
+SETS = (("functions", FUNCTIONS, 0), ("events", EVENTS, 0), ("open", OPEN, 6), ("refused", REFUSED, 3), ("aarch64", SCALAR, 0, LINUX), ("foreign", FOREIGN, 3, LINUX),
+        ("stepless", STEPLESS, 0, OLDER), ("stepless-open", STEPLESS_OPEN, 5, OLDER), ("stepless-refused", STEPLESS_REFUSED, 3, OLDER),
+        ("partial", PARTIAL, 0), ("partial-open", PARTIAL_OPEN, 5),
         ("both", BOTH, 0, dict(options=())))
 if sys.argv[1] == "prove":
     for name, cases, code, *frame in SETS:

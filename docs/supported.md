@@ -579,9 +579,8 @@ These limits also apply:
   `G_BITCAST` have the same meaning as in an integer function: the first operand has the
   least significant bits, and one poison part makes the full value poison.
   Three changes of real `f64` functions still have no proof:
-  - `G_FDIV` with `f64` after the legalizer is `UNSUPPORTED` with the reason
-    `unsupported AMDGPU intrinsic`, because the legalizer uses `llvm.amdgcn.div.scale`,
-    `llvm.amdgcn.div.fmas` and `llvm.amdgcn.div.fixup`.
+  - `G_FDIV` with `f64` after the legalizer is `UNKNOWN`. The legalizer uses `llvm.amdgcn.rcp`, `llvm.amdgcn.div.scale`,
+    `llvm.amdgcn.div.fmas` and `llvm.amdgcn.div.fixup`, and the tool does not know the value of `llvm.amdgcn.rcp`.
   - `G_FSUB` changed to `G_FNEG` and `G_FADD`, or the opposite, is `UNKNOWN` without `nnan`. The set of the
     NaN results can depend on the operation. This applies to all floating-point types.
   - `G_FNEG` with `nnan` and a `G_FADD` with `nnan` changed to `G_FSUB` with `nnan` is `UNKNOWN`. The tool does not
@@ -1050,7 +1049,8 @@ the theorem is `opaqueVerified`. This tier is available only for
 | --- | --- | --- |
 | Function | `G_FSIN`, `G_FCOS`, `G_FTAN`, `G_FASIN`, `G_FACOS`, `G_FATAN`, `G_FATAN2`, `G_FSINH`, `G_FCOSH`, `G_FTANH`, `G_FSINCOS`, `G_FEXP`, `G_FEXP2`, `G_FEXP10`, `G_FLOG`, `G_FLOG2`, `G_FLOG10`, `G_FPOW`, `G_FPOWI` | The new code has the same application: equal opcode, type, flags and operand values. The change can remove an application without a use, move it, or replace two equal applications with one. |
 | Approximate function | `G_FDIV`, `G_FREM` and `G_FSQRT` with the flag `afn` | The same as for a function. |
-| Intrinsic of AMDGPU | `G_INTRINSIC` with `llvm.amdgcn.cos`, `exp2`, `fdiv.fast`, `fma.legacy`, `log`, `rcp`, `rcp.legacy`, `rsq`, `rsq.clamp`, `sin` or `sqrt`, and a scalar type | The same as for a function. |
+| Intrinsic of AMDGPU | `G_INTRINSIC` with `llvm.amdgcn.cos`, `exp2`, `fdiv.fast`, `fma.legacy`, `fmed3`, `log`, `rcp`, `rcp.legacy`, `rsq`, `rsq.clamp`, `sin` or `sqrt`, and a scalar type | The same as for a function. |
+| Intrinsic of AMDGPU without its steps | `G_INTRINSIC` with `llvm.amdgcn.fract`, `fmul.legacy`, `div.scale`, `div.fmas` or `div.fixup`, and a scalar type | The same as for a function. These intrinsics have a [full meaning](#opcodes-of-amdgpu) with limits. This tier has them only if the function has no binding with the full meaning. |
 | Condition on an object | `G_PTR_ADD` with the flag `inbounds` | The new code has no such condition, or a condition of the old code: equal pointer type, entry pointer, base and offset. See the pointers in the [list of the limits](#input-form-2-real-llvm-mir). |
 | Reduction with a free order | `G_VECREDUCE_FADD`, `G_VECREDUCE_FMUL`, `G_VECREDUCE_FMAX`, `G_VECREDUCE_FMIN`, `G_VECREDUCE_FMAXIMUM`, `G_VECREDUCE_FMINIMUM`, `G_VECREDUCE_FMAXIMUMNUM`, `G_VECREDUCE_FMINIMUMNUM` | The same as for a function. For the `FMAX` and `FMIN` forms, see also [vector reductions](#floating-point-reductions-and-g_fmodf). |
 | Ordered effect | `G_READ_REGISTER`, `G_WRITE_REGISTER`, `G_READCYCLECOUNTER`, `G_READSTEADYCOUNTER`, `G_VASTART`, `G_VAARG`, `G_DYN_STACKALLOC`, `G_STACKSAVE`, `G_STACKRESTORE`, `G_PREFETCH`, `G_FENCE`, `G_TRAP`, `G_UBSANTRAP`, `G_DEBUGTRAP`, `G_MEMCPY_INLINE` (see [block copies](#block-copies-and-fills)), `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS` (barriers of AMDGPU), `G_GET_FPENV`, `G_SET_FPENV`, `G_RESET_FPENV`, `G_GET_FPMODE`, `G_SET_FPMODE`, `G_RESET_FPMODE`, `G_GET_ROUNDING`, `G_SET_ROUNDING` | Both sides have the same effects with equal attributes and operand values, in the same order. |
@@ -1064,8 +1064,12 @@ For these operations:
   environment of LLVM. The result can be poison for each operand and each flag.
 - **An intrinsic of AMDGPU** has the CPU and the floating-point mode of the function in
   its name, because the result depends on them. Both sides have the same CPU and the
-  same mode, and no instruction between them changes the mode. Each intrinsic in the
+  same mode, and no instruction between them changes the mode. This is also sufficient for a bit of the mode register
+  that the name does not have, for example `FP16_OVFL` for `div.fixup` with `f16`. Each intrinsic in the
   table has no memory access, has no side effect and is not convergent.
+- **The two treatments of an intrinsic are not in one claim.** If one `fract`, `fmul.legacy`, `div.scale`, `div.fmas`
+  or `div.fixup` of the two sides is outside the limits of its full meaning, this tier has all of them on both sides.
+  The two results of `div.scale` belong to one application, and the immediate operand is in its name.
 - **A lowering to another operation is `UNKNOWN`**, for example `G_FLOG2` to
   `llvm.amdgcn.log`. The tool does not know how the two values are related.
 - **The claim is about each entry state**, also with poison in a live-in register. So
@@ -1089,7 +1093,7 @@ The result is `UNSUPPORTED` with a reason if the function also has one of these:
 - `G_FREEZE`, `G_IMPLICIT_DEF`, or an operation that reads another lane
 - floating-point arithmetic together with an operation that can change the
   floating-point mode. These are the `G_SET_*` and `G_RESET_*` opcodes,
-  `G_WRITE_REGISTER` and `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS`.
+  `G_WRITE_REGISTER`, `G_INTRINSIC_W_SIDE_EFFECTS`, `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS`, and an instruction that defines `$mode`.
 - a write of the execution mask, or an intrinsic that is not a barrier and not in the table
 - a physical register that an effect can read or change between its definition
   and its use
@@ -1127,8 +1131,11 @@ These opcodes have a full meaning. The three columns are the function path of
   can be denormal, or if the operand is negative, zero or not finite, each result is possible. The report has the field
   `approximate`. There is no counterexample, so a wrong lowering is `UNKNOWN`. The lowering of a `G_UDIV` or
   `G_UREM` is `UNKNOWN` too. With the opcode on the old side, or with an instruction flag, the function is `UNSUPPORTED`.
-- **The floating-point intrinsics.** They need IEEE mode and preserved denormals for the type. `fmul.legacy` has only `f32`,
-  and the others have `f32` and `f64`. The type `f16` is `UNSUPPORTED`. The CPU must be `gfx1100` to `gfx1103`, `gfx1200`,
+- **The floating-point intrinsics.** These limits are for the full meaning. A function outside them can still be in the
+  [preservation tier](#operations-without-a-bit-exact-meaning), and its result is then `PROVED` or `UNKNOWN`. If the function
+  is also outside the limits of that tier, the result is `UNSUPPORTED` with the limit of the full meaning as the reason.
+  They need IEEE mode and preserved denormals for the type. `fmul.legacy` has only `f32`,
+  and the others have `f32` and `f64`. The type `f16` has no full meaning. The CPU must be `gfx1100` to `gfx1103`, `gfx1200`,
   `gfx1201`, `gfx1250`, `gfx942` or `gfx950`, and for `fract` it can also be `gfx908`.
   `fract` and `fmul.legacy` can have the flags `nnan`, `ninf` and `nsz`. The `div` intrinsics can have no flag.
   A NaN result has the set of values that LangRef permits for the operation, and not the one value of the hardware. For
