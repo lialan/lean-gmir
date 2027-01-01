@@ -1187,8 +1187,9 @@ The Lean kernel checks the rest with `dividedOK` (`GMIR/MemorySplit.lean`): the 
 give the alignment of each new access, and each bit of a stored or returned value is equal. The old access also shows
 that a new `nuw G_PTR_ADD` does not wrap.
 
-Both functions can have `G_IMPLICIT_DEF` (`tiedOK` in the same file). Each bit of an old arbitrary value is a constant or one bit
-of a new arbitrary value. So one old value that the function reads two times is not equal to two independent new values.
+Both functions can have `G_IMPLICIT_DEF` (`tiedOK` in the same file). Each use of a `G_IMPLICIT_DEF` reads its own arbitrary value.
+Each bit of an old arbitrary value is a constant or one bit of a new arbitrary value. An old instruction that reads an arbitrary
+value gives one result to all uses of this result. So two uses of the result are not equal to two independent new values.
 
 If a `G_PTR_ADD` of one side has the flag `inbounds`, the claim has one object for the pointer (`GMIR/MemoryObjects.lean`). The
 pointer must be one register of the function entry. The object is a range of addresses, equal for both sides:
