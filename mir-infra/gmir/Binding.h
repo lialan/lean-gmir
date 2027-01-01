@@ -250,7 +250,11 @@ struct ExpandedPair {
   };
   std::optional<std::array<ObjectRows, 2>> Object;
 };
-std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis);
+// `Exact`: give steps to the exact intrinsics of AMDGPU.
+std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis,
+                                             bool Exact = true);
+// Can a launch give the input values of this counterexample?
+bool isLaunch(const O &Binding, const A &Inputs);
 // The mode of the function for a format: IEEE, with preserved denormals.
 bool preservesIEEE(const O &Facts, unsigned Width);
 // The object condition of `inbounds`, as an operation without a known meaning.

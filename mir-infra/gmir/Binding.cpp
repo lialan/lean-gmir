@@ -4314,15 +4314,15 @@ static void restoreLocation(V &Binding, O &Location,
 }
 
 static V bindSteps(const Pair &P, const O &Analysis, O &Location,
-                   StringRef Profile, bool ComposeRegions) {
-  auto Expanded = expandOperations(P, Analysis);
+                   StringRef Profile, bool ComposeRegions, bool Exact) {
+  auto Expanded = expandOperations(P, Analysis, Exact);
   if (!Expanded)
     return bindExpanded(P, Analysis, Location, Profile, ComposeRegions);
   auto IsUnsupported = [](const V &B) {
     return str(obj(B), "kind") == "UNSUPPORTED";
   };
-  // An atomic access or an intrinsic outside the changed region needs no model.
-  if (Expanded->Atomics || Expanded->Intrinsics) {
+  // An atomic access outside the changed region needs no model.
+  if (Expanded->Atomics) {
     O Whole;
     auto Binding = bindExpanded(P, Analysis, Whole, Profile, ComposeRegions);
     if (!IsUnsupported(Binding)) {
@@ -4362,6 +4362,66 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
         "a copy moves each part of its source as one value, so a "
         "part with an undefined byte is undefined";
   return Binding;
+}
+
+// If the steps of an exact intrinsic have no binding, the preservation tier can
+// still compare the two functions. This needs no value of the intrinsic. The
+// second attempt is a complete one for all other operations, with the same
+// expansions, limits and notes.
+static V bindIntrinsics(const Pair &P, const O &Analysis, O &Location,
+                        StringRef Profile, bool ComposeRegions) {
+  auto Binding = bindSteps(P, Analysis, Location, Profile, ComposeRegions,
+                           /*Exact=*/true);
+  if (str(obj(Binding), "kind") != "UNSUPPORTED")
+    return Binding;
+  auto Expanded = expandOperations(P, Analysis);
+  if (!Expanded || !Expanded->Intrinsics)
+    return Binding;
+  O Place;
+  auto Kept = bindSteps(P, Analysis, Place, Profile, ComposeRegions,
+                        /*Exact=*/false);
+  if (str(obj(Kept), "kind") == "UNSUPPORTED")
+    return Binding;
+  Location = std::move(Place);
+  return Kept;
+}
+
+bool isLaunch(const O &Binding, const A &Inputs) {
+  const auto *Launch = Binding.getArray("launch");
+  if (!Launch)
+    return true;
+  const auto &Entry = array(Binding, "entry");
+  if (Entry.size() != Inputs.size())
+    return false;
+  for (const auto &Input : *Launch) {
+    auto Name = str(obj(Input), "reg");
+    for (auto [Port, Value] : llvm::zip_equal(Entry, Inputs)) {
+      const auto *Names = Port.getAsArray();
+      auto Read = Names && !Names->empty() ? (*Names)[0].getAsString()
+                                           : std::optional<StringRef>();
+      if (!Read)
+        return false;
+      SmallVector<StringRef> Parts;
+      Read->split(Parts, '_');
+      if (!llvm::is_contained(Parts, Name))
+        continue;
+      // A part of a wider register has no number here.
+      auto Word = Value.getAsUINT64();
+      if (Parts.size() != 1 || !Word)
+        return false;
+      uint64_t Rest = *Word;
+      for (const auto &Field : array(obj(Input), "fields")) {
+        uint64_t Mask = integer(arr(Field)[0]);
+        uint64_t Number = (*Word & Mask) >> llvm::countr_zero(Mask);
+        if (Number > uint64_t(integer(arr(Field)[1])))
+          return false;
+        Rest &= ~Mask;
+      }
+      if (Rest)
+        return false;
+    }
+  }
+  return true;
 }
 
 // The smallest size of an object for a counterexample: it contains both ends of
@@ -4445,7 +4505,7 @@ static bool stateObject(O &Binding, const ExpandedPair &Expanded) {
 // such a function.
 static V bindFlags(const Pair &P, const O &Analysis, O &Location,
                    StringRef Profile, bool ComposeRegions) {
-  auto Binding = bindSteps(P, Analysis, Location, Profile, ComposeRegions);
+  auto Binding = bindIntrinsics(P, Analysis, Location, Profile, ComposeRegions);
   if (str(obj(Binding), "kind") != "UNSUPPORTED")
     return Binding;
   O Place;
@@ -4536,8 +4596,8 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
       Place = std::move(Split->Location);
       return O{{"kind", "UNSUPPORTED"}, {"reason", Split->Unsupported}};
     }
-    auto Binding = bindSteps(Split->Pairing, Split->Analysis, Place, Profile,
-                             ComposeRegions);
+    auto Binding = bindIntrinsics(Split->Pairing, Split->Analysis, Place,
+                                  Profile, ComposeRegions);
     restoreLocation(Binding, Place, *Split, P);
     return Binding;
   };

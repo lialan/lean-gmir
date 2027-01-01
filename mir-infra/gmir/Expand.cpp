@@ -2599,8 +2599,10 @@ struct Expander {
   }
 
   std::map<std::string, unsigned> InputWords;
+  bool Exact = true;
   bool run(bool Unordered) {
-    readWorkitems();
+    if (Exact)
+      readWorkitems();
     for (const auto &Row : array(Facts, "mi")) {
       const auto &MI = obj(Row);
       auto Name = str(MI, "mnemonic");
@@ -2616,11 +2618,11 @@ struct Expander {
         }
       if (Name == "G_FMODF")
         Done = modf(MI);
-      else if (exactIntrinsic(MI))
+      else if (Exact && exactIntrinsic(MI))
         Done = intrinsic(MI);
-      else if (isWorkitem(Facts, MI))
+      else if (Exact && isWorkitem(Facts, MI))
         Done = workitem(MI);
-      else if (isWaveSize(MI))
+      else if (Exact && isWaveSize(MI))
         Done = waveSize(MI);
       else if (Wide) {
         unsigned Dst = registers(MI, 1)->front();
@@ -3826,7 +3828,8 @@ std::optional<ExpandedPair> splitUndefined(const Pair &P, const O &Analysis,
   return Result;
 }
 
-std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
+std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis,
+                                             bool Exact) {
   const V *Endpoints[] = {&P.old, &P.now};
   bool Any = false, NewUnordered = false, Straight = false, Intrinsics = false;
   bool Inline[2] = {false, false};
@@ -3839,10 +3842,11 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
         Inline[Side] = true;
       else
         Straight |= isIndexed(Name) || isBlock(Name);
-      Intrinsics |= exactIntrinsic(obj(Row)) ||
-                    Expander::isWaveSize(obj(Row)) ||
-                    Expander::isWorkitem(object(obj(*Endpoints[Side]), "facts"),
-                                         obj(Row));
+      Intrinsics |=
+          Exact &&
+          (exactIntrinsic(obj(Row)) || Expander::isWaveSize(obj(Row)) ||
+           Expander::isWorkitem(object(obj(*Endpoints[Side]), "facts"),
+                                obj(Row)));
       Any |= Name == "G_FMODF" || Intrinsics || isSequential(Name) || Straight;
       if (!isUnorderedExtreme(Name))
         continue;
@@ -3886,6 +3890,7 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
     Expander E(Facts);
     E.Other = &object(obj(*Endpoints[!Side]), "facts");
     E.KeepInline = Inline[1];
+    E.Exact = Exact;
     E.Atomic = Atomic;
     bool Done = E.run(Unordered && !Side);
     if (Done && Atomic) {
