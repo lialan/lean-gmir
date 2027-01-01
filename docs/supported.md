@@ -601,7 +601,12 @@ These limits also apply:
 - **Address spaces in memory.** Loads and stores have a model for the AMDGPU
   address spaces 0, 1, 3, 4 (loads only) and 5, and for the AArch64 address space
   0. If a function has a load or a store, a pointer in a different address space
-  gives `UNSUPPORTED`.
+  gives `UNSUPPORTED`. The memory operand must have the address space of the
+  pointer. There is one exception for AMDGPU: a pointer in space 4 can have a
+  memory operand in space 1, and the reverse, if the two functions have no store
+  and all their memory operands have the same space. Global and constant pointers
+  with the same bits name the same byte. The claim uses the space of the memory
+  operand.
 - **Flat memory with local or private memory.** A flat pointer (address space 0) can
   name the same byte as a local (3) or private (5) pointer. The model has no
   statement about such an alias. If the two functions together access address space
@@ -1160,11 +1165,15 @@ atomic access, or a load that leaves high bits undefined.
 ### Split and merged accesses
 
 The tool compares one load or store with smaller accesses of the same bytes, in both directions (a split and a merge). It
-selects this form if all of these conditions hold:
+also compares two loads with other lanes or another size, for example `s96` and `<3 x s32>`. It selects this form if all of
+these conditions hold:
 
 - Both functions have one block.
-- One side has one load or one store. The other side has two or more accesses of the same kind, and each one is smaller.
-- Each address of these accesses is one pointer plus constants (`G_PTR_ADD`, `G_CONSTANT`), and the constants differ. A `COPY` of an
+- One side has one load or one store. The other side has two or more accesses of the same kind, and each one is smaller. Or
+  each side has one load, and the new load reads only bytes of the old load. On AMDGPU the new load can read the complete
+  [aligned block](#input-form-2-real-llvm-mir) of the old load.
+- Each address of these accesses is one pointer plus constants (`G_PTR_ADD`, `G_CONSTANT`). In a split the constants differ.
+  With one load on each side they are equal, unless the two addresses are constants, for example 0 and 12. A `COPY` of an
   address between virtual registers is `UNSUPPORTED`.
 - The usual model gives `UNSUPPORTED`.
 
@@ -1197,7 +1206,9 @@ Limits:
   ends of each sum with `inbounds`, so a far offset can need more. Then the result is `UNKNOWN`, and the reason has the two sizes.
 
 - On AMDGPU, the new loads can read the complete [aligned block](#input-form-2-real-llvm-mir) of an old load. If the sides
-  differ only in such bytes, the result is `UNKNOWN`.
+  differ only in such bytes, the result is `UNKNOWN`. So a load of `s24` that becomes a load of `s32` is `UNKNOWN`.
+- One poison byte in memory makes the complete loaded lane poison. So the result is `UNKNOWN` if a lane of the new load is
+  wider than a lane of the result, for example a load of `<8 x s16>` that becomes a load of `<4 x s32>` and a `G_BITCAST`.
 - A function with `G_ANYEXT`, or with a load that leaves high bits undefined, can be `PROVED` but not `REFUTED`. On the
   old side, this instruction must be the last one before the result. The reason of an `UNKNOWN` then names `G_ANYEXT`.
 - A volatile or atomic access, a store to constant memory, `G_IMPLICIT_DEF` and `G_FREEZE` are `UNSUPPORTED`.

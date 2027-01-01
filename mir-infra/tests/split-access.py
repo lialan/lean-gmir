@@ -168,7 +168,51 @@ OBJECT_STORES = {
     "in_store_outside": (WORD, [*high(), *at(3, flags=IN), DOWN, store("h", "s16", base="%q")], R, R),
     "in_store_past": (WORD, [*high(), DOWN, *at(5, "t", "inbounds "), *at(-3, base="%t"), UP], N, P),
 }
-LOADS |= OBJECTS
+H2, B2, I16 = "<2 x s16>", "<2 x s8>", "s16"
+
+
+def lanes(type):
+    return [load("v", type, type=type, align=4), f"%r:_(s32) = G_BITCAST %v({type})"]
+
+
+def swapped(type, element):
+    return ["%c:_({0}), %d:_({0}) = G_UNMERGE_VALUES %v({1})".format(element, type), f"%w:_({type}) = G_BUILD_VECTOR %d({element}), %c"]
+
+
+PACKED = [load("v", B2, type=B2, align=2), f"%n:_(s16) = G_BITCAST %v({B2})", "%r:_(s32) = G_ANYEXT %n(s16)"]
+OPEN = [load("n", "s24", type="s24", align=4), "%r:_(s32) = G_ANYEXT %n(s24)"]
+# One load with other lanes or another size.
+RESHAPED = {
+    "lanes": (WHOLE, lanes(H2), P, P),
+    "lanes_exchanged": (WHOLE, [*lanes(H2)[:1], *swapped(H2, I16), f"%r:_(s32) = G_BITCAST %w({H2})"], R, R),
+    "lanes_aligned": ([load("r", "s32", align=2)], lanes(H2), R, P),
+    "lanes_offset": (WHOLE, [*at(1), load("v", H2, type=H2, base="%q"), f"%r:_(s32) = G_BITCAST %v({H2})"], S, None),
+    "lanes_lost": (lanes(H2), [load("r", "s16", align=4, **SHORT)], R, R),
+    # Only the low 16 bits of the result come from the memory. The others are undefined.
+    "lanes_extended": (PACKED, [load("r", "s16", align=2)], P, None),
+    "lanes_extended_wrong": (PACKED, [load("a", "s16", align=2), constant("k", 8), "%r:_(s32) = G_SHL %a, %k(s32)"], N, None),
+    # The new load reads the aligned block of the old load. This has no proof, and the undefined high bits have no counterexample.
+    "widened": (OPEN, WHOLE, N, None),
+    "widened_past": ([load("n", "s24", type="s24", align=2), OPEN[1]], [load("r", "s32", align=2)], S, None),
+}
+LOADS |= OBJECTS | RESHAPED
+# A flat pointer, and a constant pointer with a memory operand for global memory.
+ENTRIES = {
+    "flat_halves": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),
+    "flat_exchanged": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join("%a", "%b")], R, R),
+    "flat_offset": (WHOLE, [LOW, *at(1, flags=IN), load("b", "s16", base="%q", **SHORT), *join()], R, R),
+    "flat_lost": (WHOLE, [LOW, *at(2, flags=IN), load("b", "s8", base="%q", **SHORT), *join()], R, R),
+    "flat_lanes": (WHOLE, lanes(H2), P, P),
+    "constant_halves": (WHOLE, [LOW, *at(2, flags="nuw "), HIGH, *join()], P, P),
+    "constant_exchanged": (WHOLE, [LOW, *at(2), HIGH, *join("%a", "%b")], R, R),
+    "constant_offset": (WHOLE, [LOW, *at(1), load("b", "s16", base="%q", **SHORT), *join()], R, R),
+    "constant_other": (WHOLE, [LOW, *at(2), load("b", "s16", base="%q", align=2, space="4", **SHORT), *join()], S, None),
+}
+LOADS |= ENTRIES
+STORES |= {
+    "flat_store_halves": (WORD, [*high(), *at(2, flags=IN), DOWN, UP], P, P),
+    "flat_store_exchanged": (WORD, [*high(), *at(2, flags=IN), store("h", "s16", align=4), store("x", "s16", base="%q")], R, R),
+}
 STORES |= OBJECT_STORES
 VECTORS = {
     "vector": (VECTOR, [*PARTS, f"%r:_({V4}) = G_CONCAT_VECTORS %a, %b"], P, P),
@@ -181,6 +225,12 @@ def body(name, lines, target):
     entry = "%p:_(p0) = COPY $x0" if target else "%p:_(p1) = COPY $vgpr6_vgpr7"
     if target:
         lines = [line.replace("(p1)", "(p0)").replace(", addrspace 1", "") for line in lines]
+    if name.startswith("flat_"):
+        entry = "%p:_(p0) = COPY $vgpr6_vgpr7"
+        lines = [line.replace("(p1)", "(p0)").replace("addrspace 1", "addrspace 0") for line in lines]
+    if name.startswith("constant_"):
+        entry = "%p:_(p4) = COPY $vgpr6_vgpr7"
+        lines = [line.replace("(p1)", "(p4)") for line in lines]
     for space in "35":
         if f"_space_{space}" in name:
             entry = f"%p:_(p{space}) = COPY $vgpr6"
@@ -200,7 +250,9 @@ def body(name, lines, target):
 # The AArch64 functions show that the proof has no condition about the target. The aligned block has one: only AMDGPU can read it.
 CASES = LOADS | STORES | VECTORS, {
     **{name: (LOADS | STORES)[name] for name in ("halves", "exchanged", "store_halves", "store_exchanged", "in_halves", "in_exchanged",
-                                                            "in_store_halves", "in_store_lost", "in_past")},
+                                                            "in_store_halves", "in_store_lost", "in_past", "lanes", "lanes_exchanged")},
+    # Only AMDGPU can read the aligned block, so this target has no such pair.
+    "widened": (OPEN, WHOLE, S, None),
     "block": (SHORTER, COVER, R, P),
 }
 
@@ -233,12 +285,12 @@ def check(target, report):
             assert row["scope"] == "Function" and row["witness"], row
         for side in (row, row.get("reverse", {})):
             objects = side.get("inputPremises", {}).get("objects")
-            assert bool(objects) == (side.get("status") == R and name in OBJECTS | OBJECT_STORES), (name, side)
+            assert bool(objects) == (side.get("status") == R and "inbounds" in str(CASES[target][name][:2])), (name, side)
         if name in ("block", "in_block") and found[0] == N:
             assert "aligned block" in row["reason"], row
         if name in ("in_past", "in_before", "in_wraps", "in_base", "in_store_past", "in_far_right"):
             assert "G_PTR_ADD with inbounds" in row["reason"] and "16384" not in row["reason"], row
-        if name in ("extended_wrong", "in_extended_wrong", "block_extended"):
+        if name in ("extended_wrong", "in_extended_wrong", "block_extended", "lanes_extended_wrong", "widened") and found[0] == N:
             assert "undefined high bits" in row["reason"], row
         for size in {"in_too_far": (20000,), "in_far_block": (16384,)}.get(name, ()):
             assert all("less than 16384 bytes" in side["reason"] and f"need {size} bytes" in side["reason"] for side in (row, row["reverse"])), row
