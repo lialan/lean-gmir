@@ -360,7 +360,7 @@ class Environments(unittest.TestCase):
             for (name, mode), (rows, (again,)) in zip(jobs, each(job, jobs), strict=True):
                 with self.subTest(name, mode=mode):
                     if (name, mode) == ("fuse", "f32_flush"):
-                        evident(self, name, CASES[name], rows[name], again, LICENSED)
+                        evident(self, rows[name], again, LICENSED)
                         self.assertEqual(rows[name]["environment"], dict(fp32Input="preservesign", fp32Output="preservesign",
                                                                          fp64FP16Input="ieee", fp64FP16Output="ieee"))
                         continue
@@ -454,7 +454,7 @@ class Regressions(unittest.TestCase):
             with self.subTest(name):
                 row, again = rows[name], replays[name]
                 if case[3] in native_report.DECIDED:
-                    evident(self, name, case, row, again, case[3])
+                    evident(self, row, again, case[3])
                 else:
                     unanswered(self, row, again)
                     if name in fm.OPEN:
@@ -505,14 +505,14 @@ class Regressions(unittest.TestCase):
 
     def test_a_verdict_without_evidence_is_an_error(self):
         """For a function verdict, each part of the evidence is necessary, and a row without a verdict has no claim."""
-        test, case = unittest.TestCase(), CASES["nsz_plus_zero"]
+        test = unittest.TestCase()
         row = dict(status=PROVED, scope="Function", function=dict(status=PROVED, theorem="beforeP.Refines afterP", axioms=AXIOMS))
         again = dict(status="ACCEPTED", claim=dict(status=PROVED), function=dict(status=PROVED))
-        evident(test, "f", case, row, again, PROVED)
+        evident(test, row, again, PROVED)
         for one, other in ((dict(row, function=None), again), (dict(row, scope="ValueSlice"), again), (dict(row, function=dict(row["function"], theorem="True")), again),
                            (row, dict(again, function=None)), (row, dict(again, status="NO_EVIDENCE")), (row, dict(again, claim=dict(status="UNKNOWN")))):
             with self.subTest(one, again=other), self.assertRaises((AssertionError, TypeError)):
-                evident(test, "f", case, one, other, PROVED)
+                evident(test, one, other, PROVED)
         gap = dict(row, status="UNKNOWN", function=dict(status="UNKNOWN"))
         unanswered(test, gap, dict(claim=dict(status="UNKNOWN")))
         for one, other in (gap, dict(claim=dict(status=PROVED))), (gap, None), (dict(gap, function=row["function"]), dict(claim=dict(status="UNKNOWN"))):

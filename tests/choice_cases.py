@@ -99,22 +99,6 @@ def merge(undefined, arm="%u"):
     return fx.number(MERGE.format(undefined=undefined).replace("G_PHI %u", "G_PHI " + arm).splitlines())
 
 
-def legal(lines):
-    """The same function with inputs that the MachineVerifier accepts, or None.
-
-    A COPY between a physical and a virtual register needs equal widths. Each input is thus a COPY of 32 bits
-    and a G_TRUNC. A write of a narrow value to a physical register has no such form with the same behavior.
-    """
-    if any(re.match(r"\$\w+ = COPY ", s) for s in lines):
-        return None
-    result = []
-    for s in lines:
-        m = re.fullmatch(r"(%\w+)(:\w+\(i\d+\)) = COPY (\$\w+)", s)
-        wide = f"%{100 + len(result)}"
-        result += [f"{wide}:_(i32) = COPY {m[3]}", f"{m[1]}{m[2]} = G_TRUNC {wide}(i32)"] if m else [s]
-    return result
-
-
 # One side has a G_IMPLICIT_DEF that more than one use reads. The pin does not say if the uses read one
 # value. The expected result of these pairs is a result of the
 # model and not a fact about LLVM, and `ChoiceProgram.require_unambiguous` rejects each of them.

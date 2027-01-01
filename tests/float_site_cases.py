@@ -46,12 +46,6 @@ CASES = {
     "zero_sign": (zero("0.000000e+00"), zero("-0.000000e+00"), False, 0),
 }
 
-# 29A07: the bits of two executions of G_FCANONICALIZE. With one canonical NaN they are equal. Without one,
-# each execution has its own sign. No verdict holds for all targets, so this is not a pair of CASES.
-CANON_TWICE = narrow("f16", "%2:_(f16) = G_FCANONICALIZE %1", "%3:_(f16) = G_FCANONICALIZE %1",
-                     "%4:_(i16) = G_BITCAST %2(f16)", "%5:_(i16) = G_BITCAST %3(f16)", "%6:_(i16) = G_XOR %4, %5",
-                     "%7:_(i32) = G_ZEXT %6(i16)", result=None, wide="%7")
-
 
 def wide(ty, reg, *code, result, out=None):
     """A function from `reg` to `reg`. `%0` is the operand of type `ty`, and `result` has type `out` or `ty`."""
@@ -112,4 +106,4 @@ GAPS = {
                          wide(*F32, "%1:_(f32) = G_FREM %0, %0", result="%1")),
 }
 
-__all__ = ["BITS", "CANON_TWICE", "CASES", "F32", "F64", "GAPS", "HISTORY", "keep", "narrow", "trip", "wide"]
+__all__ = ["BITS", "CASES", "F32", "F64", "GAPS", "HISTORY", "keep", "narrow", "trip", "wide"]

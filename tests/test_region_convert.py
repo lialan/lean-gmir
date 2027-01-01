@@ -1,8 +1,8 @@
 """Precision and integer conversions, saturation and exact round trips in the function pipeline (Phase 2.9, 29C01 to 29C07).
 
-`Table`, `Execution` and `Search` use Python only. `Compiler` gives each pair to the MachineVerifier of LLVM. `Lean` runs
-tests/RegionConvert.lean and checks the 16-bit conversions. `Production` runs `gmir diff` and strict replay on each pair of convert_cases.py. A method
-`test_29cNN` has the acceptance ID 29CNN. `Forgery` changes evidence and expects a rejection.
+`Table` checks the conversion cases against the ledger. `Compiler` runs the LLVM MachineVerifier.
+`Lean` checks tests/RegionConvert.lean and the 16-bit conversions. `Production` runs `gmir diff` and strict replay.
+`Contexts` checks floating-point environments and bounds from branches.
 
 The expected results are in convert_cases.py.
 """

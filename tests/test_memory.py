@@ -4,7 +4,6 @@ The production classes run the pairs of memory_cases.py through `gmir diff` and 
 """
 from pathlib import Path
 import tempfile
-import os
 import re
 import types
 import unittest
@@ -18,7 +17,6 @@ from slots import each
 from gmir_cli import gmir, replay
 
 CASES = memory_cases.build()
-JOBS = int(os.environ.get("GMIR_TEST_JOBS") or 4)     # tests/test_memory_kernel.py uses it.
 
 
 def select(*ids):

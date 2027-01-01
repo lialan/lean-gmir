@@ -85,7 +85,7 @@ def run_legal(here, texts):
     return run_texts(here, texts)
 
 
-def evident(test, name, case, row, again, want):
+def evident(test, row, again, want):
     """The function verdict, its scope, its theorem, its axioms and the same verdict from strict replay."""
     test.assertEqual((row["status"], row["scope"], (row["function"] or {}).get("status")), (want, "Function", want), row)
     test.assertEqual((again["status"], again["claim"]["status"], (again["function"] or {}).get("status")), ("ACCEPTED", want, want))
@@ -142,7 +142,7 @@ class Verdicts(native_report.Gaps):
                 self.assertEqual(self.cases[name][3], want)
                 if name in self.gaps:
                     continue
-                evident(self, name, self.cases[name], self.rows[name], self.replays[name], want)
+                evident(self, self.rows[name], self.replays[name], want)
 
     def refused(self, *names):
         for name in names:
@@ -152,7 +152,7 @@ class Verdicts(native_report.Gaps):
                 row, again = self.rows[name], self.replays[name]
                 self.assertNotIn(self.cases[name][3], native_report.DECIDED)
                 if name in native_report.NOW_DECIDED:
-                    evident(self, name, self.cases[name], row, again, native_report.NOW_DECIDED[name])
+                    evident(self, row, again, native_report.NOW_DECIDED[name])
                     continue
                 self.assertIn(row["status"], native_report.OPEN)
                 self.assertFalse(row["function"], row)

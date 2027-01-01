@@ -5,7 +5,6 @@ import Lean.Elab.Tactic.ElabTerm
 
 /-!
 Theorems for the vector cases of tests/float_vector_cases.py (29D01 to 29D04). Each one holds for each `FPEnv`.
-tests/test_float_vectors.py compares the programs with the import of the MIR text, and reads the axiom lists.
 -/
 
 namespace RegionFloatVectorTest
@@ -86,16 +85,6 @@ def splatTurned : List FPInst :=
 def trip (a : FPFormat) : List FPInst :=
   copies 16 [(0, h0), (1, h1)] ++ [.cast a .single 2 0, .cast a .single 3 1, .cast .single a 4 2, .cast .single a 5 3] ++
     copies 16 [(h0, 4), (h1, 5)]
-
-/-- tests/test_float_vectors.py compares this table with the import of `CHOICES`. -/
-def cases : List (String × List (Nat × Nat) × List FPInst × List FPInst) :=
-  [("mul_one_v2f16", half2, scaled 0x3c00 0x3c00, same2), ("mul_one_lane_two", half2, scaled 0x3c00 0x4000, same2),
-   ("add_zero_v4f32", single4, added 0x80000000, same4), ("add_zero_lane_two", single4, added 0, same4),
-   ("splat_split", single2, splat, split), ("splat_merge", single2, split, splat),
-   ("splat_after_trip", single2, splatTrip, splat), ("splat_split_after_trip", single2, splatTrip, split),
-   ("splat_two_regions", single2, splatTurned, splat), ("splat_two_regions_split", single2, splatTurned, split),
-   ("history_f16", half2, trip .half, same2), ("history_f16_reverse", half2, same2, trip .half),
-   ("history_bf16", half2, trip .bfloat, same2), ("history_bf16_reverse", half2, same2, trip .bfloat)]
 
 /-! ## The form of a claim -/
 
@@ -384,12 +373,5 @@ theorem history_bf16_reverse : (function half2 same2).Refuted (function half2 (t
 #print axioms history_f16_reverse
 #print axioms history_bf16
 #print axioms history_bf16_reverse
-
-open Lean in
-def shown (obs : List (Nat × Nat)) (A : List FPInst) : Json :=
-  if h : A.all FPInst.direct = true then (function obs A h).json else Json.null
-
-open Lean in
-#eval IO.println (Json.mkObj (cases.map fun (n, o, a, b) => (n, toJson [shown o a, shown o b]))).compress
 
 end RegionFloatVectorTest

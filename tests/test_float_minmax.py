@@ -61,7 +61,7 @@ class NaN(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rows, manifests = run_legal(Path(tmp) / "nan", texts({name: case}))
             again, = manifests
-            evident(self, name, case, rows[name], again, REFUTED)
+            evident(self, rows[name], again, REFUTED)
 
 
 class Lean(unittest.TestCase):

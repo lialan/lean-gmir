@@ -535,7 +535,7 @@ OPEN |= WRONG
 # One execution has one choice. `y` has a free sign: `m` is a number that a rewrite can change, so a second calculation of `y` would
 # choose a sign again. `z` moves the sign to a finite number or to an infinity, and the value flag of `r` permits one of the signs only.
 # name -> (types of m and y, the number m, the lines that make y).
-MINUS_ONE, NAN64, TWO = 0xBF800000, 0x7FF8 << 48, 0x40000000
+MINUS_ONE, NAN64 = 0xBF800000, 0x7FF8 << 48
 CHOICE = {
     "fadd": ("f32", "f32", PINF, [number("k", MINF), op("y", "G_FADD", "m", "k")]),
     "fsub": ("f32", "f32", PINF, [op("y", "G_FSUB", "m", "m")]),
@@ -606,7 +606,7 @@ GAPS = {
 }
 
 
-def approximate(name, line, flags="", keep=False):
+def approximate(line, flags="", keep=False):
     """A function with one operation of section E on `a`, `b` and `n`, and the function that returns `a`. With `keep` both functions
     have the operation, and the new one negates its result two times."""
     head = [*take("f32", "a", "b"), "%n:_(i32) = COPY $vgpr2"]
@@ -634,9 +634,9 @@ FORMS = {
 }
 # name -> (opcode, old, new). `afn` gives no meaning to an operation, and an equal operation on both sides has none either.
 APPROXIMATE = {
-    **{n: (key, *live(*approximate(n, line))) for n, (key, line) in FORMS.items()},
-    **{n + "_afn": (FORMS[n][0], *live(*approximate(n, FORMS[n][1], N))) for n in ("fsin", "fexp2", "fpow", "rcp")},
-    **{n + "_kept": (FORMS[n][0], *live(*approximate(n, FORMS[n][1], keep=True))) for n in ("fsin", "flog2", "rcp", "rsq")}}
+    **{n: (key, *live(*approximate(line))) for n, (key, line) in FORMS.items()},
+    **{n + "_afn": (FORMS[n][0], *live(*approximate(FORMS[n][1], N))) for n in ("fsin", "fexp2", "fpow", "rcp")},
+    **{n + "_kept": (FORMS[n][0], *live(*approximate(FORMS[n][1], keep=True))) for n in ("fsin", "flog2", "rcp", "rsq")}}
 
 # Phase 29 C, long-41. Each plain side is the identical text with the flags removed.
 # The test supplies the direction. No input register or choice is supplied to the verifier.

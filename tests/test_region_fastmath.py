@@ -1,11 +1,8 @@
 """Fast-math flags, poison and refusal (Phase 2.9, 29C08 to 29C15), and the branch fact of 29C07.
 
 test_fastmath.py has the acceptance cases of the ledger. This module has more pairs and forms (region_fastmath_cases.py).
-`Meaning` compares each value flag on each operation with the sentences of LangRef.md, which `reference` states a second
-time with the numbers of the host. `Execution` runs the pairs. `Import` tests each pair of an operation and a flag, and the
-refusals. `Boundary` tests the classes of section E, and `Ledger` the names in flag_ledger.py.
-`Production` runs `gmir diff` and strict replay. `Lean` checks the theorems of RegionTripFact.lean about complete functions and
-compares their programs with the import.
+`Ledger` checks the cases and theorem names in flag_ledger.py. `Production` runs `gmir diff` and strict replay.
+`Lean` checks the theorems, axioms and program names in RegionTripFact.lean.
 """
 import json
 import os
@@ -31,7 +28,6 @@ else:
     from library_isolation import real_library_check
 
 ROOT = Path(__file__).resolve().parents[1]
-ZERO, MINUS, ONE, PINF, MINF, QUIET, SIGNALING = 0, 1 << 31, 0x3F800000, 0x7F800000, 0xFF800000, 0x7FC00000, 0x7F800001
 
 
 class Ledger(unittest.TestCase):

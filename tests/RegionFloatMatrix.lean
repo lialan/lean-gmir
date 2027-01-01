@@ -4,8 +4,8 @@ import Lean.Elab.Tactic.ElabTerm
 
 /-!
 Theorems for the matrix of 29D01 in tests/float_matrix_cases.py: addition, multiplication and conversion, for f16 and f32
-with 2, 3 and 4 lanes. Each one holds for each `FPEnv`. tests/test_float_matrix.py compares the programs with the import of
-the MIR text, and reads the axiom lists. Comparison with selection has no choice, so `gmir diff` decides it.
+with 2, 3 and 4 lanes. Each one holds for each `FPEnv`.
+Comparison with selection has no choice, so `gmir diff` decides it.
 -/
 
 namespace RegionFloatMatrixTest
@@ -113,45 +113,6 @@ def lanesS4 (ks : List Nat) := enter 16 h4 ++ byLanes .half .single 0 4 ks ++ le
 abbrev obs (w : Nat) (rs : List Nat) : List (Nat × Nat) := rs.map fun r => (w, r)
 abbrev function (o : List (Nat × Nat)) (A : List FPInst) (direct : A.all FPInst.direct = true := by fp_direct) : FPProgram :=
   oneBlock "fixture-end" o A direct
-
-/-- tests/test_float_matrix.py compares this table with the import of `CHOICES`. -/
-def cases : List (String × List (Nat × Nat) × List FPInst × List FPInst) :=
-  [("add_f16_2_p", obs 16 h2, (constant .add .half h2 [0x8000, 0x8000]), (same 16 h2)),
-   ("add_f16_2_r", obs 16 h2, (constant .add .half h2 [0x8000, 0]), (same 16 h2)),
-   ("mul_f16_2_p", obs 16 h2, (constant .mul .half h2 [0x3c00, 0x3c00]), (same 16 h2)),
-   ("mul_f16_2_r", obs 16 h2, (constant .mul .half h2 [0x3c00, 0x4000]), (same 16 h2)),
-   ("convert_f16_2_p", obs 16 h2', vectorH2, (lanesH2 [0, 1])),
-   ("convert_f16_2_r", obs 16 h2', vectorH2, (lanesH2 [0, 0])),
-   ("add_f16_3_p", obs 32 w3, (constant3 .add [0x8000, 0x8000, 0x8000]), same3),
-   ("add_f16_3_r", obs 32 w3, (constant3 .add [0x8000, 0x8000, 0]), same3),
-   ("mul_f16_3_p", obs 32 w3, (constant3 .mul [0x3c00, 0x3c00, 0x3c00]), same3),
-   ("mul_f16_3_r", obs 32 w3, (constant3 .mul [0x3c00, 0x3c00, 0x4000]), same3),
-   ("convert_f16_3_p", obs 32 w3', vectorH3, (lanesH3 [0, 1, 2])),
-   ("convert_f16_3_r", obs 32 w3', vectorH3, (lanesH3 [0, 1, 0])),
-   ("add_f16_4_p", obs 16 h4, (constant .add .half h4 [0x8000, 0x8000, 0x8000, 0x8000]), (same 16 h4)),
-   ("add_f16_4_r", obs 16 h4, (constant .add .half h4 [0x8000, 0x8000, 0x8000, 0]), (same 16 h4)),
-   ("mul_f16_4_p", obs 16 h4, (constant .mul .half h4 [0x3c00, 0x3c00, 0x3c00, 0x3c00]), (same 16 h4)),
-   ("mul_f16_4_r", obs 16 h4, (constant .mul .half h4 [0x3c00, 0x3c00, 0x3c00, 0x4000]), (same 16 h4)),
-   ("convert_f16_4_p", obs 16 h4', vectorH4, (lanesH4 [0, 1, 2, 3])),
-   ("convert_f16_4_r", obs 16 h4', vectorH4, (lanesH4 [0, 1, 2, 0])),
-   ("add_f32_2_p", obs 32 s2, (constant .add .single s2 [0x80000000, 0x80000000]), (same 32 s2)),
-   ("add_f32_2_r", obs 32 s2, (constant .add .single s2 [0x80000000, 0]), (same 32 s2)),
-   ("mul_f32_2_p", obs 32 s2, (constant .mul .single s2 [0x3f800000, 0x3f800000]), (same 32 s2)),
-   ("mul_f32_2_r", obs 32 s2, (constant .mul .single s2 [0x3f800000, 0x40000000]), (same 32 s2)),
-   ("convert_f32_2_p", obs 32 s2', vectorS2, (lanesS2 [0, 1])),
-   ("convert_f32_2_r", obs 32 s2', vectorS2, (lanesS2 [0, 0])),
-   ("add_f32_3_p", obs 32 w3, (constant .add .single w3 [0x80000000, 0x80000000, 0x80000000]), (same 32 w3)),
-   ("add_f32_3_r", obs 32 w3, (constant .add .single w3 [0x80000000, 0x80000000, 0]), (same 32 w3)),
-   ("mul_f32_3_p", obs 32 w3, (constant .mul .single w3 [0x3f800000, 0x3f800000, 0x3f800000]), (same 32 w3)),
-   ("mul_f32_3_r", obs 32 w3, (constant .mul .single w3 [0x3f800000, 0x3f800000, 0x40000000]), (same 32 w3)),
-   ("convert_f32_3_p", obs 32 w3', vectorS3, (lanesS3 [0, 1, 2])),
-   ("convert_f32_3_r", obs 32 w3', vectorS3, (lanesS3 [0, 1, 0])),
-   ("add_f32_4_p", obs 32 s4, (constant .add .single s4 [0x80000000, 0x80000000, 0x80000000, 0x80000000]), (same 32 s4)),
-   ("add_f32_4_r", obs 32 s4, (constant .add .single s4 [0x80000000, 0x80000000, 0x80000000, 0]), (same 32 s4)),
-   ("mul_f32_4_p", obs 32 s4, (constant .mul .single s4 [0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000]), (same 32 s4)),
-   ("mul_f32_4_r", obs 32 s4, (constant .mul .single s4 [0x3f800000, 0x3f800000, 0x3f800000, 0x40000000]), (same 32 s4)),
-   ("convert_f32_4_p", obs 32 s4', vectorS4, (lanesS4 [0, 1, 2, 3])),
-   ("convert_f32_4_r", obs 32 s4', vectorS4, (lanesS4 [0, 1, 2, 0]))]
 
 /-! ## The form of a claim -/
 
@@ -467,12 +428,5 @@ theorem convert_f32_4_r : (function (obs 32 s4') vectorS4).Refuted
 #print axioms mul_f32_4_r
 #print axioms convert_f32_4_p
 #print axioms convert_f32_4_r
-
-open Lean in
-def shown (o : List (Nat × Nat)) (A : List FPInst) : Json :=
-  if h : A.all FPInst.direct = true then (function o A h).json else Json.null
-
-open Lean in
-#eval IO.println (Json.mkObj (cases.map fun (n, o, a, b) => (n, toJson [shown o a, shown o b]))).compress
 
 end RegionFloatMatrixTest

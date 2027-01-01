@@ -4,8 +4,8 @@ import Lean.Elab.Tactic.ElabTerm
 /-!
 Floating-point formats and NaN results in complete functions (Phase 2.9, 29A03 and 29A05 to 29A08).
 
-Each program is the import of one side of a pair in tests/float_site_cases.py. tests/test_float_sites.py
-compares the lists. Each theorem holds for EACH `FPEnv`: no theorem uses a target rule for NaN payloads.
+The pairs correspond to tests/float_site_cases.py. Each theorem holds for every `FPEnv`
+without assuming a target rule for NaN payloads.
 A refutation covers each choice of the source.
 -/
 
@@ -112,22 +112,6 @@ def zero_sign_new : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0x80000000#32 : Expr 32)⟩),
    .base (.det ⟨32, 1, (.input 0 : Expr 32)⟩),
    .base (.det ⟨32, vgpr0, (.input 1 : Expr 32)⟩)]
-
-/-- tests/test_float_sites.py compares this table with the import of tests/float_site_cases.py. -/
-def cases : List (String × List FPInst × List FPInst) :=
-  [("trip_f16", trip_f16_old, trip_f16_new),
-   ("trip_bf16", trip_bf16_old, trip_f16_new),
-   ("reverse_f16", trip_f16_new, trip_f16_old),
-   ("reverse_f16_quiet", trip_f16_new, trip_f16_old),
-   ("reverse_bf16", trip_f16_new, trip_bf16_old),
-   ("split_choice", split_choice_old, split_choice_new),
-   ("merge_choice", split_choice_new, split_choice_old),
-   ("double_neg", double_neg_old, trip_f16_new),
-   ("drop_canonicalize", drop_canonicalize_old, trip_f16_new),
-   ("add_canonicalize", trip_f16_new, drop_canonicalize_old),
-   ("drop_abs", drop_abs_old, trip_f16_new),
-   ("bitcasts", bitcasts_old, trip_f16_new),
-   ("zero_sign", zero_sign_old, zero_sign_new)]
 
 /-! ## The form of a claim -/
 
@@ -431,12 +415,5 @@ theorem zero_sign : (function zero_sign_old).Refuted (function zero_sign_new) :=
 #print axioms FPProgram.refuted_of_block
 #print axioms FPProgram.Refuted.not_refines
 #print axioms trip_run
-
-open Lean in
-def shown (A : List FPInst) : Json := if h : A.all FPInst.direct = true then (function A h).json else Json.null
-
-open Lean in
-#eval IO.println (Json.mkObj ((cases.map fun (n, a, b) => (n, toJson [shown a, shown b])) ++
-  [("canon_twice", toJson [(function canon_twice).json])])).compress
 
 end RegionFloatSitesTest

@@ -207,28 +207,6 @@ def pairs():
     return p
 
 
-LOOP = """bb.0:
-successors: %bb.1
-%0:_(i32) = COPY $vgpr0
-%1:_(i32) = G_CONSTANT i32 0
-%2:_(i32) = G_CONSTANT i32 1
-G_BR %bb.1
-bb.1:
-successors: %bb.3, %bb.2
-%3:_(i32) = G_PHI %0(i32), %bb.0, %7(i32), %bb.2
-%4:_(i32) = G_PHI %1(i32), %bb.0, %8(i32), %bb.2
-%5:_(i1) = G_ICMP intpred(eq), %3(i32), %1
-G_BRCOND %5(i1), %bb.3
-G_BR %bb.2
-bb.2:
-successors: %bb.1
-%7:_(i32) = G_SUB %3, %2
-%8:_(i32) = G_ADD %4, %3
-G_BR %bb.1
-bb.3:
-$vgpr0 = COPY %4(i32)
-S_ENDPGM 0, implicit $vgpr0"""
-
 DIAMOND = """bb.0:
 successors: %bb.1, %bb.2
 %0:_(i32) = COPY $vgpr0

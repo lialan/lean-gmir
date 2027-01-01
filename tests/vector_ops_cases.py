@@ -8,7 +8,6 @@ nondeterministic value, and `build` contains them. `unstable` has the right pair
 import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED, VALID
 
-SAME = "NO_GMIR_CHANGE"
 INPUTS = {"a": ("<4 x i32>", "$vgpr0_vgpr1_vgpr2_vgpr3"), "b": ("<4 x i32>", "$vgpr4_vgpr5_vgpr6_vgpr7"),
           "c": ("<4 x i8>", "$vgpr8"), "d": ("<4 x i8>", "$vgpr9"), "e": ("<2 x i16>", "$vgpr10"), "f": ("<2 x i16>", "$vgpr11"),
           "x": ("i32", "$vgpr12"), "y": ("i32", "$vgpr13"), "p": ("<2 x i32>", "$vgpr14_vgpr15"),
@@ -17,7 +16,7 @@ INPUTS = {"a": ("<4 x i32>", "$vgpr0_vgpr1_vgpr2_vgpr3"), "b": ("<4 x i32>", "$v
 # A result register for each type. No other register overlaps it.
 RESULTS = {"i32": "$vgpr24", "<4 x i32>": "$vgpr28_vgpr29_vgpr30_vgpr31", "<2 x i32>": "$vgpr32_vgpr33", "<2 x i16>": "$vgpr34",
            "<4 x i8>": "$vgpr35", "<3 x i32>": "$vgpr36_vgpr37_vgpr38", "i64": "$vgpr40_vgpr41"}
-W4, W3, W2, B4, H2 = "<4 x i32>", "<3 x i32>", "<2 x i32>", "<4 x i8>", "<2 x i16>"
+W4, W2, B4, H2 = "<4 x i32>", "<2 x i32>", "<4 x i8>", "<2 x i16>"
 REDUCTIONS = ("ADD", "MUL", "AND", "OR", "XOR", "SMAX", "SMIN", "UMAX", "UMIN")
 
 
@@ -69,7 +68,7 @@ def build():
     arithmetic(add, both)
     selection(add, both)
     shifts(add, both)
-    divisions(add, both)
+    divisions(both)
     reductions(add, both)
     casts(add, both)
     two_results(add, both)
@@ -200,7 +199,7 @@ def one_too_large(add, both):
         add(f"{key}_all_lanes_wrong", full, scalars + join("g0", "w1", "k0", "g3", ty="i8"), REFUTED, B4)
 
 
-def divisions(add, both):
+def divisions(both):
     """A divisor of zero in one lane is undefined behavior of the complete operation."""
     four, two = vector("m", (4, 4)), vector("m", (2, 2))
     both("division_by_constant", four + op("r", "G_UDIV %p, %m", W2), two + op("r", "G_LSHR %p, %m(<2 x i32>)", W2), PROVED, PROVED, W2)
@@ -402,4 +401,4 @@ def pairs(rows):
     return out
 
 
-__all__ = ["OPEN", "PROVED", "REFUTED", "SAME", "VALID", "build", "unstable", "unspecified"]
+__all__ = ["OPEN", "PROVED", "REFUTED", "VALID", "build", "unstable", "unspecified"]

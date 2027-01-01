@@ -4,7 +4,6 @@ import Lean.Elab.Tactic.ElabTerm
 /-!
 Theorems for the memory cases of tests/float_memory_cases.py (29D06 to 29D08). Each one holds for each `FPEnv`, and for
 one execution context: no other agent changes or sees the memory between two steps.
-tests/test_float_memory.py compares the programs with the import of the MIR text, and reads the axiom lists.
 -/
 
 
@@ -101,31 +100,6 @@ def negAndSub (s r : Nat) : List FPMemoryInst :=
 
 def out32 : List (Nat × Nat) := [(32, vgpr0)]
 def out64 : List (Nat × Nat) := [(64, vgpr0_vgpr1)]
-
-/-- The accesses of tests/data/float-forms.json. The import gives one program for the split form and for the fused form. -/
-def forms : List (String × List (Nat × Nat) × List FPMemoryInst × List FPMemoryInst) :=
-  ([("load_f32_f16", out32, widened .half .single vgpr0 2), ("load_f64_f32", out64, widened .single .double vgpr0_vgpr1 4),
-    ("load_f64_f16", out64, widened .half .double vgpr0_vgpr1 2), ("load_f32_bf16", out32, widened .bfloat .single vgpr0 2),
-    ("load_f64_bf16", out64, widened .bfloat .double vgpr0_vgpr1 2), ("store_f32_f16", out32, shortened .single .half vgpr0 2),
-    ("store_f64_f32", out64, shortened .double .single vgpr0_vgpr1 4), ("store_f64_f16", out64, shortened .double .half vgpr0_vgpr1 2),
-    ("store_f32_bf16", out32, shortened .single .bfloat vgpr0 2),
-    ("store_f64_bf16", out64, shortened .double .bfloat vgpr0_vgpr1 2)] : List (String × List (Nat × Nat) × List FPMemoryInst)).flatMap
-      fun (n, o, a) => [("fuse_" ++ n, o, a, a), ("split_" ++ n, o, a, a)]
-
-/-- tests/test_float_memory.py compares this table with the import of `CHOICES`. -/
-def cases : List (String × List (Nat × Nat) × List FPMemoryInst × List FPMemoryInst) :=
-  forms ++
-  [("load_raises_align", out32, extended .half, widened .half .single vgpr0 4),
-   ("store_raises_align", out32, narrowed, shortened .single .half vgpr0 4),
-   ("store_truncates_f16", out32, narrowed, cutHalf),
-   ("store_truncates_bf16", out32, shortened .single .bfloat vgpr0 2, cutBfloat),
-   ("load_zero_extends", out32, extended .half, zeroExtended), ("load_other_format", out32, extended .half, extended .bfloat),
-   ("load_reads_more", out32, extended .half, fourBytes), ("load_other_address", out32, extended .half, nextAddress),
-   ("load_twice", out32, loadOnce, loadTwice),
-   ("store_rounds_twice", out64, direct, twice), ("store_writes_more", out32, narrowed, wide),
-   ("joint_forward", out32, reloaded, oneChoice), ("joint_two_choices", out32, oneChoice, twoChoices),
-   ("joint_one_choice", out32, twoChoices, oneChoice), ("joint_zero", out32, negBoth, negAndSub 3 4),
-   ("joint_zero_memory", out32, negBoth, negAndSub 4 3)]
 
 /-! ## The form of a claim -/
 
@@ -510,12 +484,5 @@ theorem joint_zero_memory : (function out32 negBoth).Refuted contract (function 
 #print axioms joint_one_choice
 #print axioms joint_zero
 #print axioms joint_zero_memory
-
-open Lean in
-def shown (obs : List (Nat × Nat)) (A : List FPMemoryInst) : Json :=
-  if h : memoryBlockOK A = true then (function obs A h).json else Json.null
-
-open Lean in
-#eval IO.println (Json.mkObj (cases.map fun (n, o, a, b) => (n, toJson [shown o a, shown o b]))).compress
 
 end RegionFloatMemoryTest

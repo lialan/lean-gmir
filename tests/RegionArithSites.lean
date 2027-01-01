@@ -5,9 +5,8 @@ import Lean.Elab.Tactic.ElabTerm
 /-!
 Arithmetic, division and square root in complete functions (Phase 2.9, 29B05 to 29B08).
 
-Each program is the import of one side of a pair of ARITH in tests/arith_site_cases.py.
-tests/test_arith_sites.py compares the lists. Each theorem holds for EACH `FPEnv`, and a
-refutation covers each choice of the source. The form is that of tests/RegionFloatSites.lean.
+The pairs correspond to ARITH in tests/arith_site_cases.py. Each theorem holds for every `FPEnv`,
+and a refutation covers each choice of the source. The form is that of tests/RegionFloatSites.lean.
 -/
 
 namespace RegionArithSitesTest
@@ -50,33 +49,6 @@ def rootAbs : List FPInst :=
 def binary32 (op : FPArithOp) (c : Nat) : List FPInst :=
   det [⟨32, 0, .input vgpr0⟩] ++ ([litInst 32 1 c, .arith op .single 2 0 1] ++ det [⟨32, vgpr0, .input 2⟩])
 def same32 : List FPInst := det [⟨32, 0, .input vgpr0⟩] ++ ([] ++ det [⟨32, vgpr0, .input 0⟩])
-
-/-- tests/test_arith_sites.py compares this table with the import of tests/arith_site_cases.py. -/
-def cases : List (String × List FPInst × List FPInst) :=
-  [("add_neg_zero_f16", binary16 .add .half 0x8000, same16),
-   ("add_neg_zero_bf16", binary16 .add .bfloat 0x8000, same16),
-   ("add_neg_zero_f32", binary32 .add 0x80000000, same32),
-   ("sub_zero_f16", binary16 .sub .half 0, same16),
-   ("add_zero_f16", binary16 .add .half 0, same16),
-   ("add_zero_f32", binary32 .add 0, same32),
-   ("cancel_f16", twice16 .sub, const16 0),
-   ("mul_one_f16", binary16 .mul .half 0x3c00, same16),
-   ("mul_one_bf16", binary16 .mul .bfloat 0x3f80, same16),
-   ("mul_zero_f16", binary16 .mul .half 0, const16 0),
-   ("mul_zero_sign_f16", binary16 .mul .half 0, const16 0),
-   ("fold_mul_overflow", fold16 .mul 0x7bff 0x4000, const16 0x7c00),
-   ("fold_mul_underflow", fold16 .mul 0x8001 0x3800, const16 0x8000),
-   ("div_one_f16", binary16 .div .half 0x3c00, same16),
-   ("div_one_f32", binary32 .div 0x3f800000, same32),
-   ("div_self_f16", twice16 .div, const16 0x3c00),
-   ("fold_div_neg_zero", fold16 .div 0x3c00 0x8000, const16 0xfc00),
-   ("div_zero_is_not_ub", fold16 .div 0x3c00 0, const16 0),
-   ("fold_third", fold16 .div 0x3c00 0x4200, const16 0x3555),
-   ("truncated_two_thirds", fold16 .div 0x4000 0x4200, const16 0x3955),
-   ("reciprocal_f16", binary16 .div .half 0x4200, binary16 .mul .half 0x3555),
-   ("sqrt_of_abs", root16, rootAbs),
-   ("fold_sqrt_two", foldRoot 0x4000, const16 0x3da8),
-   ("fold_sqrt_neg_zero", foldRoot 0x8000, const16 0x8000)]
 
 /-! ## The form of a claim -/
 
@@ -301,11 +273,5 @@ theorem sqrt_of_abs : (function root16).Refuted (function rootAbs) :=
 #print axioms FPBits.copy_wide
 #print axioms FPBits.class_bfloat
 #print axioms FPBits.units_bfloat
-
-open Lean in
-def shown (A : List FPInst) : Json := if h : A.all FPInst.direct = true then (function A h).json else Json.null
-
-open Lean in
-#eval IO.println (Json.mkObj (cases.map fun (n, a, b) => (n, toJson [shown a, shown b]))).compress
 
 end RegionArithSitesTest

@@ -57,7 +57,7 @@ REWRITES = {
 
 @real_library_check
 class Joined(unittest.TestCase):
-    def checked(self, cases, group="other"):
+    def checked(self, cases):
         with tempfile.TemporaryDirectory() as tmp:
             rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
         self.assertEqual(rows.keys(), cases.keys())
@@ -176,7 +176,7 @@ class Joined(unittest.TestCase):
         for name in REWRITES:
             with self.subTest(name):
                 if name in ("fma_afn", "div_arcp", "vector_contract"):
-                    evident(self, name, cases[name], rows[name], again[name], "PROVED")
+                    evident(self, rows[name], again[name], "PROVED")
                     continue
                 unanswered(self, rows[name], again[name])
                 self.assertEqual(rows[name]["status"], "UNSUPPORTED")

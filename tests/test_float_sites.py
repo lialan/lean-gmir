@@ -16,8 +16,6 @@ from lean_audit import AXIOMS, axiom_rows
 from float_site_cases import BITS, CASES, GAPS, HISTORY
 from gmir_cli import gmir
 
-ROOT = Path(__file__).resolve().parents[1]
-
 
 class Production(unittest.TestCase):
 
