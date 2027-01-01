@@ -1383,9 +1383,12 @@ These opcodes have a full meaning. The three columns are the function path of
   instruction flag, the function has no such model. It can still be in the
   [preservation tier](#operations-without-a-bit-exact-meaning).
 - **`G_AMDGPU_RCP_IFLAG` on `gfx1100` and `gfx1201`.** If the operand is the result of an integer conversion, the result is the
-  one of the device. rocjitsu has a model that was compared with each normalized operand on these two devices, and
-  `GMIR/DeviceReciprocal.lean` has its table. Each of these results is also in the limit of 1 ulp. The report has the field
-  `deviceResult` in place of `approximate`. Another CPU has no such comparison, and it keeps the limit.
+  one of the device. This meaning rests on the rocjitsu model of `V_RCP_IFLAG_F32`. `GMIR/DeviceReciprocal.lean` has a copy of the
+  function, and `tests/machine/ReciprocalBridge.lean` proves that each lane of the modeled instruction has this value for each
+  operand that is not a NaN. No proof connects the model with the device. The source of the model says that it reproduces each
+  normalized reciprocal that was captured on a physical gfx1100 and a physical gfx1201. It does not say that the capture has each
+  operand. Each of these results is also in the limit of 1 ulp. The report has the field `deviceResult` in place of `approximate`.
+  Another CPU keeps the limit. The search for a counterexample has no rule for this result, so a wrong lowering is `UNKNOWN` here too.
 - **The lowering of a division** (`G_UDIV`, `G_UREM`, `G_SDIV`, `G_SREM`) through the reciprocal. The proof is for all operands
   that the old side permits. The inputs of the function have defined values, and the report has the field `entryPolicy`.
   - An operation of at most 24 bits, and an operation of 33 to 64 bits: `PROVED` for each result of the reciprocal in the limit

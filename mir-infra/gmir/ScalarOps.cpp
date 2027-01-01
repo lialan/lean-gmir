@@ -266,9 +266,10 @@ std::string fpProgramOp(const O &MI) {
   return Op;
 }
 
-// rocjitsu has a model of the reciprocal that was compared with each normalized
-// operand on these devices ("captured on physical gfx1100 and gfx1201",
-// math/rcp_model.h). Other CPUs of the same generations have no such statement.
+// The meaning rests on the rocjitsu model of the reciprocal. Its source says that
+// it reproduces each normalized reciprocal "captured on physical gfx1100 and
+// gfx1201" (math/rcp_model.h). Other CPUs of the same generations have no such
+// statement.
 // The quiet bit of a NaN result depends on the IEEE mode. So the operand must
 // be the result of an integer conversion, which is not a NaN.
 static bool hasDeviceResult(const Graph &G, const Node &N) {
