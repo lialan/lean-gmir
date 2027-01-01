@@ -2401,7 +2401,7 @@ bool emitFloatFlow(raw_ostream &OS, const O &Binding, bool Negative) {
     return true;
   }
   if (!P.Open.empty() || P.OldChoices > MaxOldChoices || P.Equal ||
-      P.SameValues)
+      P.SameValues || shortObjects(Binding))
     return false;
   FlowSigns Signs(P.Full.Blocks);
   auto Hidden = hiddenSpaces(Binding);

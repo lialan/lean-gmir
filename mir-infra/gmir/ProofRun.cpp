@@ -247,6 +247,12 @@ std::string undischarged(const O &Binding) {
     return "no proof, and no counterexample because the result of an "
            "approximate operation is not known: " +
            Sites->front().getAsString()->str();
+  if (shortObjects(Binding))
+    return "no proof, and no counterexample because the search does not know "
+           "the limit of 32 bits for the object of a pointer in address space "
+           "6 in a function with a floating-point operation, and the pointer "
+           "has another use: a cast, G_PTRTOINT, or a copy of the same "
+           "register";
   if (isLicensed(Binding))
     if (auto Reason = licenceReason(Binding); !Reason.empty())
       return Reason;
@@ -278,7 +284,7 @@ std::string undischarged(const O &Binding) {
     return "no proof, and no counterexample in which the new side can read "
            "the aligned block of a load: AMDGPU can read more bytes than the "
            "old side reads";
-  if (joinsAccesses(Binding) &&
+  if (joinsAccesses(Binding) && findsUndefinedEnd(Binding) &&
       *array(Binding, "objectHoles")[0].getAsBoolean())
     return "no proof, and no counterexample in which the new side can access "
            "the bytes between two accesses of the old side: the pointers of "

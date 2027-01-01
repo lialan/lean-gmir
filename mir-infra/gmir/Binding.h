@@ -296,16 +296,27 @@ std::optional<ExpandedPair> expandShortPointers(const Pair &P,
 // same entry registers, in one address space. Volatile and atomic accesses are
 // not here. Each row has the number of the instruction, the number of the
 // group, and the index width of the captured pointer if it is not the width of
-// the address. A group is here only if it can have bytes between its accesses,
-// or if it has loads and stores. This selects the condition of a counterexample
-// (MemoryProgram.grantsSpans in GMIR/MemoryRefute.lean). An error here cannot
-// give PROVED, and a missing or a wrong row cannot give a REFUTED that is not
-// there without this condition.
+// the address. A group without this width is here only if it can have bytes
+// between its accesses, or if it has loads and stores. A group with this width
+// is here if it has two accesses: the width also limits the addresses of
+// accesses without bytes between them. This selects the condition of a
+// counterexample (MemoryProgram.grantsSpans in GMIR/MemoryRefute.lean). An
+// error here cannot give PROVED, and a missing or a wrong row cannot give a
+// REFUTED that is not there without this condition.
 struct ObjectAccesses {
   A Groups;
   bool Hole = false;
 };
 ObjectAccesses objectAccesses(const O &Facts);
+// The model of floating-point operations with memory has no condition about the
+// object of a pointer. Is a counterexample in this direction not possible for
+// that reason? The old side has two accesses through one pointer of address
+// space 6, and a function also uses the number of this pointer in another way:
+// a cast, a G_PTRTOINT, or a copy of the same entry register. Then a
+// counterexample could go around the end of address space 6. Without such a
+// use, both functions have only sums of 32 bits, and a pointer that does not go
+// around the end gives the same difference.
+bool shortObjects(const O &Binding);
 // The number of an instruction and the reason, if a value that depends on a
 // register without a value has more than one use, and splitUndefined does not
 // give each use another value.

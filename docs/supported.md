@@ -742,9 +742,17 @@ These limits also apply:
     the value is right, the result is `UNKNOWN`, because the claim of a proof is for each memory.
   - A pointer of address space 6 has the object of its entry register, through `COPY` and `G_PTR_ADD`. Its index has 32
     bits. LangRef permits an object of at most half of the index range, so two accesses of the old side that are farther
-    apart, for example because an address wraps at 32 bits, give no counterexample.
+    apart, for example because an address wraps at 32 bits, give no counterexample. This is also true if the accesses are
+    adjacent, and if both sides return. A single access has no such limit: if its address is a sum that wraps, the same
+    sum of the pointer in address space 4 is another address, and this is a counterexample.
+  - The model of floating-point operations with memory or blocks does not know this limit. So its result is `UNKNOWN` and
+    not `REFUTED` if the old side has two accesses through one pointer of address space 6 and a function also uses the
+    number of this pointer in another way: a `G_ADDRSPACE_CAST`, a `G_PTRTOINT`, or a second `COPY` of its entry register.
+    The proof does not need the limit, so `PROVED` is possible.
   - **Known wrong answer (W68): the old side reads through a `G_ADDRSPACE_CAST` from address space 6.** The rule does not
-    follow the cast. So a new read between two such accesses can still be `REFUTED`, although it is permitted.
+    follow the cast, so an access through it is not in the group of the pointer. One such access of the old side is sufficient:
+    a new read between it and another old access can still be `REFUTED`, although it is permitted. The limit of 32 bits
+    is also not applied to this access. The same is true if the pointer goes through `G_PTRTOINT` and `G_INTTOPTR`.
 - **A load on one side only.** A load has undefined behavior if its address has no
   permission or a wrong alignment. In a function with one block and without a store, a
   new version that adds an ordinary load is `REFUTED`, also if nothing uses the value.

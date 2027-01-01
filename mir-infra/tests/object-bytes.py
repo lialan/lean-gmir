@@ -14,6 +14,11 @@ evidence = Path("object-bytes-evidence")
 P, R, N, S = "PROVED", "REFUTED", "UNKNOWN", "UNSUPPORTED"
 BETWEEN = ("no proof, and no counterexample in which the new side can access the bytes between two accesses of the old side: the "
            "pointers of these accesses are in one object")
+SIX_ADD = ("no proof, and no counterexample because the search does not know the limit of 32 bits for the object of a pointer in "
+           "address space 6 in a function with a floating-point operation, and the pointer has another use: a cast, G_PTRTOINT, or "
+           "a copy of the same register")
+PRIVATE = "no proof, and no counterexample because the final private memory of a kernel or a shader is not an observation"
+OPEN = "kernel did not discharge the complete claim"
 MIXED, MASK = "unsupported mixed memory profile", "unsupported G_PTRMASK: a pointer result in a function with a memory access"
 HEAD = """--- |
   target datalayout = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-n32:64-S32-A5-G1"
@@ -98,6 +103,40 @@ VOLATILE = [*load("a", 8, kind="volatile load"), *load("b", 8, 3)]
 VOLATILES = [*load("a", 8, 0, "%w", kind="volatile load"), *load("b", 8, 3, "%w", kind="volatile load")]
 
 
+def words(*middle, last, stack=True):
+    """A function that loads words through a pointer of address space 6 and stores one byte of a word."""
+    private = ["%s:_(p5) = COPY $vgpr0", *store("%x8", "s", 8, base="%s", space=5)] if stack else []
+    return [*BYTES, *private, "%g:_(p1) = COPY $vgpr2_vgpr3", "%z:_(p6) = COPY $sgpr0", *middle, f"%t:_(i8) = G_TRUNC {last}",
+            *store("%t", "g", 8, base="%g")]
+
+
+def wide(name, offset=0, base="%z", space=6, size=8):
+    """A load with an alignment of 4."""
+    return [line.replace("align 1,", "align 4,") for line in load(name, 8 * size, offset, base, space)]
+
+
+# Two words that are adjacent, and the same bytes as one load. The name of the second word is %b or %dh.
+ADJACENT = [*wide("a", size=4), *wide("b", 4, size=4)]
+JOINED = [*wide("d"), "%dl:_(i32), %dh:_(i32) = G_UNMERGE_VALUES %d"]
+CAST_JOINED = [*CAST, *wide("d", base="%y", space=4), "%dl:_(i32), %dh:_(i32) = G_UNMERGE_VALUES %d"]
+CAST_SECOND = [*CAST, *wide("d", 4, "%y", 4, size=4)]
+# The same address as the cast, from the number of the pointer and from a second copy of its register.
+FULL = ["%jh:_(i32) = G_CONSTANT i32 -32768", "%jl:_(i64) = G_MERGE_VALUES %j, %jh", "%y:_(p4) = G_INTTOPTR %jl(i64)"]
+NUMBER_SECOND = ["%j:_(i32) = G_PTRTOINT %z(p6)", *FULL, *CAST_SECOND[1:]]
+COPY_SECOND = ["%j:_(i32) = COPY $sgpr0", *FULL, *CAST_SECOND[1:]]
+THIRD = wide("e", 12, size=4)
+
+
+# The old side of the rows without a store to the stack.
+ONE_BLOCK = words(*ADJACENT, last="%b", stack=False)
+
+
+def added(*middle, left, right, stack=False):
+    """Two words as numbers, and one byte of the sum."""
+    return words(*middle, f"%l:_(f32) = G_BITCAST {left}(i32)", f"%m:_(f32) = G_BITCAST {right}(i32)",
+                 "%n:_(f32) = G_FADD %l, %m", "%i:_(i32) = G_BITCAST %n(f32)", last="%i", stack=stack)
+
+
 def masked(*middle):
     return ["%n:_(i64) = G_CONSTANT i64 -8", "%u:_(p1) = G_PTRMASK %p, %n(i64)", *middle]
 
@@ -149,6 +188,46 @@ CASES = {
     "kernel_six_after": (6, kernel(*SIX), kernel(*SIX, *load("d", 8, 10, "%z", 6)), R, N, "undefined"),
     # Known wrong answer, W68. Wanted: no REFUTED. The rule does not follow a cast to address space 4.
     "kernel_six_old_cast": (6, kernel(*CAST, *CASTS), kernel(*CAST, *CASTS, *load("d", 8, 7, "%y", 4)), R, N, "undefined"),
+    # The high 32 bits of the address are not 0. So %z + 4 goes around the end of address space 6 to an address that is not 0, and
+    # the same sum of the cast pointer does not. The two old loads are in one object, so a counterexample cannot use this.
+    "kernel_six_joined_high": (6, words(*ADJACENT, last="%b"), words(*JOINED, last="%dh"), N, N, PRIVATE),
+    "kernel_six_cast_joined_high": (6, words(*ADJACENT, last="%b"), words(*CAST_JOINED, last="%dh"), N, R, PRIVATE),
+    "kernel_six_cast_second_high": (6, words(*ADJACENT, last="%b"), words(*CAST_SECOND, last="%d"), N, R, PRIVATE),
+    "kernel_six_unused_high": (6, words(*ADJACENT, last="%x"), words(*JOINED, last="%x"), N, N, PRIVATE),
+    "kernel_six_three_high": (6, words(*ADJACENT, *THIRD, last="%b"), words(*JOINED, *THIRD, last="%dh"), N, N, BETWEEN),
+    "kernel_six_other_word_high": (6, words(*ADJACENT, last="%b"), words(*JOINED, last="%dl"), R, R, "returns"),
+    # Without a store to the stack, the search finds only executions in which both sides return. In the reverse direction the old
+    # side reads through the cast: REFUTED is the known wrong answer of W68. This is also true for the other rows with a cast.
+    "six_cast_joined_high": (6, ONE_BLOCK, words(*CAST_JOINED, last="%dh", stack=False), N, R, OPEN),
+    "six_cast_second_high": (6, ONE_BLOCK, words(*CAST_SECOND, last="%d", stack=False), N, R, OPEN),
+    "six_number_second_high": (6, ONE_BLOCK, words(*NUMBER_SECOND, last="%d", stack=False), N, R, OPEN),
+    "six_copy_second_high": (6, ONE_BLOCK, words(*COPY_SECOND, last="%d", stack=False), N, R, OPEN),
+    "six_other_word_high": (6, ONE_BLOCK, words(*CAST_JOINED, last="%dl", stack=False), R, R,
+                            "returns"),
+    # One old access. It cannot go around the end, so the split is right. But its address can be a sum that goes around: then the
+    # sum of the cast pointer is another address, and the new side is wrong.
+    "six_split_high": (6, words(*JOINED, last="%dh", stack=False), words(*CAST_SECOND, last="%d", stack=False), N, N, OPEN),
+    "kernel_six_split_high": (6, words(*JOINED, last="%dh"), words(*ADJACENT, last="%b"), N, N, PRIVATE),
+    "six_sum_goes_around_high": (6, words(*wide("b", 4, size=4), last="%b", stack=False),
+                                 words(*CAST_SECOND, last="%d", stack=False), R, R, "returns"),
+    # The model of floating-point operations has no rule for the object. So it has no counterexample if a function casts the
+    # pointer.
+    "six_add_cast_joined_high": (6, added(*ADJACENT, left="%a", right="%b"), added(*CAST_JOINED, left="%dl", right="%dh"), N, R,
+                                 SIX_ADD),
+    "six_add_cast_second_high": (6, added(*ADJACENT, left="%a", right="%b"),
+                                 added(*wide("a", size=4), *CAST_SECOND, left="%a", right="%d"), N, R, SIX_ADD),
+    "kernel_six_add_cast_second_high": (6, added(*ADJACENT, left="%a", right="%b", stack=True),
+                                        added(*wide("a", size=4), *CAST_SECOND, left="%a", right="%d", stack=True), N, R, SIX_ADD),
+    "six_add_number_second_high": (6, added(*ADJACENT, left="%a", right="%b"),
+                                   added(*wide("a", size=4), *NUMBER_SECOND, left="%a", right="%d"), N, R, SIX_ADD),
+    "six_add_copy_second_high": (6, added(*ADJACENT, left="%a", right="%b"),
+                                 added(*wide("a", size=4), *COPY_SECOND, left="%a", right="%d"), N, R, SIX_ADD),
+    # Only the search is off. The proof does not need the limit, because it is for each memory.
+    "six_add_cast_exchanged_high": (6, added(*ADJACENT, *CAST_SECOND, left="%a", right="%d"),
+                                    added(*ADJACENT, *CAST_SECOND, left="%d", right="%a"), P, P, None),
+    # Without such a use, both functions have only sums of 32 bits. Then the wrong value is still REFUTED.
+    "six_add_other_word_high": (6, added(*ADJACENT, left="%a", right="%b"), added(*ADJACENT, left="%a", right="%a"), R, R,
+                                "returns"),
     "store_between_loads": (1, [*BYTES, *reads(0, 3)], [*BYTES, *store("%x8", "c", 8, 1), *reads(0, 3)], S, None, MIXED),
 }
 
@@ -164,7 +243,10 @@ def module(side):
         result = any(line.startswith("%r:") for line in code)
         last = ["$vgpr16 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr16"] if result else ["S_ENDPGM 0"]
         lines = [f"liveins: {', '.join(live)}", *code, *last]
-        text += f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n" + "".join(f"    {x}\n" for x in lines) + "...\n"
+        # The high 32 bits of an address in address space 6.
+        high = "machineFunctionInfo:\n  highBitsOf32BitAddress: 4294934528\n" if name.endswith("_high") else ""
+        text += f"---\nname: {name}\ntracksRegLiveness: true\n{high}body: |\n  bb.0:\n"
+        text += "".join(f"    {x}\n" for x in lines) + "...\n"
     return text
 
 
@@ -183,7 +265,7 @@ def check(rows):
         if forward == R:
             assert row["ends"] == {"old": "returns", "new": detail}, (name, row)
         else:
-            assert row["reason"] == detail, (name, row)
+            assert row.get("reason") == detail, (name, row)
 
 
 if __name__ == "__main__" and sys.argv[1] == "prove":
@@ -214,6 +296,16 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     binding = json.loads(text)
     assert {row[2] for row in binding["objectAccesses"][0]} == {32}, binding
     binding["objectAccesses"][0] = [row[:2] for row in binding["objectAccesses"][0]]
+    path.write_text(json.dumps(binding, sort_keys=True, separators=(",", ":")) + "\n")
+    run("replay", "--strict", "--evidence", evidence, code=2)
+    path.write_text(text)
+    # A counterexample in which both sides return has the same condition.
+    number = json.loads((evidence / "report.json").read_text())["runs"][0]["functions"]["six_other_word_high"]["index"]
+    assert "spansPermitted" in (evidence / f"claim-{number}.lean").read_text()
+    path = evidence / f"binding-{number}.json"
+    text = path.read_text()
+    binding = json.loads(text)
+    del binding["objectAccesses"]
     path.write_text(json.dumps(binding, sort_keys=True, separators=(",", ":")) + "\n")
     run("replay", "--strict", "--evidence", evidence, code=2)
     path.write_text(text)

@@ -1527,6 +1527,30 @@ static void recordObjects(V &Binding, const Pair &P) {
   B["objectHoles"] = std::move(Holes);
 }
 
+// Does a side have two accesses through one pointer of address space 6?
+static std::array<bool, 2> findShortObjects(const Pair &P) {
+  std::array<bool, 2> Found = {false, false};
+  for (unsigned Side : {0u, 1u})
+    for (const auto &Row :
+         objectAccesses(object(obj(Side ? P.now : P.old), "facts")).Groups)
+      Found[Side] |= arr(Row).size() == 3;
+  return Found;
+}
+
+// See shortObjects.
+static void recordShortObjects(V &Binding, const Pair &P) {
+  auto &B = *Binding.getAsObject();
+  auto Found = findShortObjects(P);
+  if (str(B, "kind") == "UNSUPPORTED" || (!Found[0] && !Found[1]) ||
+      !object(obj(P.old), "facts").get("shortEscapes"))
+    return;
+  B["shortObjects"] = A{Found[0], Found[1]};
+}
+bool shortObjects(const O &Binding) {
+  const auto *Sides = Binding.getArray("shortObjects");
+  return Sides && *(*Sides)[0].getAsBoolean();
+}
+
 // The model of functions with floating-point operations and with blocks or
 // memory is the last one. So it changes no answer of another model.
 static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
@@ -1554,6 +1578,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   } else {
     Result = recordAccesses(bindFloatFlow(Old, Now, New, At));
   }
+  recordShortObjects(Result, P);
   Location = {};
   if (At) {
     const auto &G = New ? Now : Old;
@@ -1913,6 +1938,15 @@ static V bindPointers(const Pair &P, const O &Analysis, O &Location,
   auto Binding = bindFlags(Expanded->Pairing, Expanded->Analysis, Location,
                            Profile, /*ComposeRegions=*/false);
   restoreLocation(Binding, Location, *Expanded, P);
+  // The claim of a memory pair has the limit of 32 bits, and the model of
+  // floating-point operations has shortObjects. No other model has a check.
+  auto Found = findShortObjects(Expanded->Pairing);
+  const auto &B = obj(Binding);
+  if ((Found[0] || Found[1]) && str(B, "kind") != "UNSUPPORTED" &&
+      !B.get("objectAccesses") && !isFloatFlow(B))
+    return O{{"kind", "UNSUPPORTED"},
+             {"reason", "two accesses through a pointer of address space 6 in "
+                        "this model"}};
   return Binding;
 }
 
@@ -2417,7 +2451,8 @@ void reverseEffects(O &Binding) {
       auto &Sums = *Object->getArray(Key);
       std::swap(Sums[0], Sums[1]);
     }
-  for (const char *Key : {"cuts", "objectAccesses", "objectHoles"})
+  for (const char *Key :
+       {"cuts", "objectAccesses", "objectHoles", "shortObjects"})
     if (auto *Sides = Binding.getArray(Key))
       std::swap((*Sides)[0], (*Sides)[1]);
   if (const auto *Dag = Binding.getObject("dag")) {

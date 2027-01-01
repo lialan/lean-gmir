@@ -1036,7 +1036,7 @@ theorem allows : mid.Refines contract beforeP :=
 static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
                             bool Normal) {
   const auto *X = Binding.getObject("workitemX");
-  bool Joins = !Normal && joinsAccesses(Binding);
+  bool Joins = joinsAccesses(Binding);
   std::string Short;
   raw_string_ostream Sizes(Short);
   if (Joins) {
@@ -2150,7 +2150,14 @@ bool findsUndefinedEnd(const O &Binding) {
 }
 bool joinsAccesses(const O &Binding) {
   const auto *Groups = Binding.getArray("objectAccesses");
-  return Groups && !arr((*Groups)[0]).empty() && findsUndefinedEnd(Binding);
+  if (!Groups || arr((*Groups)[0]).empty())
+    return false;
+  // If the new side returns, it has the permission for each byte. But an index
+  // width also limits the addresses of the old side. Without this limit, a sum
+  // can go around the end of the address space on the old side only.
+  return findsUndefinedEnd(Binding) ||
+         llvm::any_of(arr((*Groups)[0]),
+                      [](const V &Row) { return arr(Row).size() == 3; });
 }
 std::string effectSource(const O &b, bool negative, const A *Inputs,
                          const A *Choices) {
