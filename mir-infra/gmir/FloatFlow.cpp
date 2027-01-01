@@ -144,6 +144,7 @@ class Lowering {
   bool classify();
   bool access(unsigned I, A &Row, unsigned Before);
   bool lower(const Part &P, A Observations, StringRef Tag, O &Result);
+  static bool target(const A &Ops, const Block &Info, std::string &Tag);
   void findUses();
   bool runsLater(unsigned I, unsigned J) const;
   std::string openReason() const;
@@ -215,7 +216,11 @@ bool Lowering::classify() {
     const auto &MI = G.mi(I);
     const auto &Ops = operands(I);
     auto &B = Blocks[Position.at(N.bb)];
-    if (N.op == "S_SETPC_B64")
+    // An indirect branch, a terminator and a barrier (SOPInstructions.td). The
+    // successors of a block are its complete control flow. So the branch leaves
+    // the function if there is none, and it can go to a block if there is one.
+    bool Leaves = N.op == "S_SETPC_B64";
+    if (Leaves && !array(obj(List[Position.at(N.bb)]), "succ").empty())
       return fail("S_SETPC_B64: an indirect branch without a resolved target",
                   I);
     if (B.Return || (!B.Targets.empty() && N.op != "G_BR"))
@@ -228,11 +233,12 @@ bool Lowering::classify() {
                             "bundleSucc", "mayRaiseFPException"})
       if (flag(MI, Key) && N.op != "S_ENDPGM")
         return fail("unexpected effect of " + N.op, I);
-    for (const auto &Operand : Ops) {
+    for (auto [K, Operand] : llvm::enumerate(Ops)) {
       const auto &Arg = obj(Operand);
       if (!Arg.get("def"))
         continue;
-      if (Arg.get("noreg") || num(Arg, "sub") || flag(Arg, "undef") ||
+      bool Undefined = flag(Arg, "undef") && !(Leaves && !K && Arg.get("phys"));
+      if (Arg.get("noreg") || num(Arg, "sub") || Undefined ||
           flag(Arg, "internal") || flag(Arg, "earlyClobber") ||
           Arg.get("tiedTo"))
         return fail("unsupported operand of " + N.op, I);
@@ -256,8 +262,8 @@ bool Lowering::classify() {
       B.Targets.push_back(Position.at(num(obj(Ops.back()), "block")));
       continue;
     }
-    if (flag(MI, "return")) {
-      if (N.op != "S_ENDPGM" && N.op != "SI_RETURN")
+    if (flag(MI, "return") || Leaves) {
+      if (N.op != "S_ENDPGM" && N.op != "SI_RETURN" && !Leaves)
         return fail("unsupported return", I);
       B.Return = I;
       continue;
@@ -779,6 +785,28 @@ std::string Lowering::openReason() const {
   return {};
 }
 
+// The claim is about the executions that leave the function at S_SETPC_B64. The
+// two sides must go to the same address, so the tag has the register:
+// * An undefined target is a free choice on each side, as for
+//   S_SETPC_B64_return. No other value depends on it, so for each choice of the
+//   new side the old side can have the same one.
+// * The block must write a target with a value. Then it is an observation,
+//   because this exit observes each register that the block writes.
+bool Lowering::target(const A &Ops, const Block &Info, std::string &Tag) {
+  if (Ops.empty())
+    return false;
+  const auto &Arg = obj(Ops[0]);
+  auto Phys = Arg.getString("phys");
+  if (!Phys || flag(Arg, "def") || flag(Arg, "implicit") ||
+      registerUnits(*Phys).size() != 2)
+    return false;
+  bool Undefined = flag(Arg, "undef");
+  Tag += (Undefined ? " undef " : " ") + Phys->str();
+  return Undefined || llvm::any_of(Info.Writes, [&](const auto &Write) {
+           return Write.first == *Phys;
+         });
+}
+
 bool Lowering::run(O &Result) {
   if (!registers() || !classify())
     return false;
@@ -827,25 +855,33 @@ bool Lowering::run(O &Result) {
           R.Observations.push_back(A{Shape.Width, Loc++});
         }
       };
-      bool End = R.Tag == "S_ENDPGM";
+      bool End = R.Tag == "S_ENDPGM", Leaves = R.Tag == "S_SETPC_B64";
       if (End && (Ops.empty() || obj(Ops[0]).getString("imm") != "0"))
         return fail("unsupported return", *Info.Return);
+      if (Leaves && !target(Ops, Info, R.Tag))
+        return fail("S_SETPC_B64: unsupported target", *Info.Return);
+      // The first operand is not an output.
+      unsigned First = End || Leaves;
       if (Info.Writes.empty()) {
-        for (unsigned K = End; K < Ops.size(); ++K) {
+        for (unsigned K = First; K < Ops.size(); ++K) {
           auto Reg = reg(Ops[K]);
           if (!Reg)
             return fail("unsupported return operand", *Info.Return);
-          std::string Name = "virtual" + std::to_string(K - End);
+          std::string Name = "virtual" + std::to_string(K - First);
           if (const auto *Ptr = Registers.at(*Reg)->getObject("pointer"))
             Name += ".p" + std::to_string(num(*Ptr, "addressSpace"));
           Observe(*Reg, Name);
         }
       } else {
         std::set<std::string> Used, Written;
-        for (unsigned K = End; K < Ops.size(); ++K)
+        for (unsigned K = First; K < Ops.size(); ++K)
           Used.insert(obj(Ops[K]).getString("phys").value_or("").str());
         for (const auto &[Name, Reg] : Info.Writes)
           Written.insert(Name);
+        // The code at the target of S_SETPC_B64 can read each register, also
+        // one that is not an operand.
+        if (Leaves)
+          Used.insert(Written.begin(), Written.end());
         if (!Info.End && Used != Written)
           return fail("different return operands and output registers",
                       *Info.Return);

@@ -2394,7 +2394,8 @@ struct Expander {
           continue;
         unsigned Reg = num(obj(Args[K]), "vreg");
         // LangRef: "Branching on an undefined value is undefined behavior."
-        bool Branch = flag(MI, "branch");
+        // The other operands of S_SETPC_B64 are outputs, as for S_ENDPGM.
+        bool Branch = flag(MI, "branch") && !(Op == "S_SETPC_B64" && K);
         // LangRef "Pointer Aliasing Rules": an undefined pointer "is associated
         // with no address". A volatile access has the same address on both
         // sides in the two forms that the binding permits. A register without a
