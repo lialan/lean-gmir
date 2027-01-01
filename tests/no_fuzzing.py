@@ -184,7 +184,7 @@ EXCEPTIONS = {
     ("GMIR/Decode.lean", "usedNodes", "965f501984d56a3732dec768"): "mark dependencies of outputs in the supplied user DAG",
     ("GMIR/Decode.lean", "coversTraps", "f65b9c511a974b6bcfdb7972"): "compare trap requirements of the supplied user rule",
     ("GMIR/Decode.lean", "instructionBounded", "0b546c734333e8e61d9b2438"): "validate opcode and type widths from the user DAG",
-    ("GMIR/Decode.lean", "decodeBounded", "61a326588fdc3a170206ed74"): "compute dependencies of outputs in the user DAG",
+    ("GMIR/Decode.lean", "decodeBounded", "9b83d7bd4674dd0862be44e2"): "compute dependencies of outputs in the user DAG",
     ("GMIR/Extended.lean", "extended", "f03ab0f26d9adc3cc6bf01a2"): "registered theorem certificate schemas at their declared width pairs",
     ("GMIR/FPArithSite.lean", "siteRegs\u2082", "5c16252b282ddb7885dd7ce8"): "apply floating semantics to the certificate registers and choice",
     ("GMIR/FPBits.lean", "supported", "2620c8b6574224a00c27544f"): "supported type widths of a user operation",
