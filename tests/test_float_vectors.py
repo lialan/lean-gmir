@@ -48,7 +48,9 @@ class CheckedLanes(float_pairs.Pairs):
     def located(self, rows):
         """29D01: the counterexample of the product has one wrong lane, and it is the stated one."""
         for name in rows.keys() & cases.WRONG_LANE.keys():
-            lanes = rows[name]["witness"][1]
+            # A claim with a choice prints the end of each side: ["returns", terminator, lanes].
+            ends = rows[name]["witness"][1]
+            lanes = list(zip(*(end[2] for end in ends), strict=True)) if ends[0][0] == "returns" else ends
             self.assertEqual([k for k, (x, y) in enumerate(lanes) if x not in (None, y)], [cases.WRONG_LANE[name]], (name, lanes))
 
 
