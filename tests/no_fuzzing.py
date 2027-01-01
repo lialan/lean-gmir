@@ -63,6 +63,7 @@ EXCEPTIONS = {
     ("mir-infra/gmir/Effects.cpp", "emitFinalBytes", "a0bc5daf466cf5f9048eabd4"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: print the bytes that the programs of the checked witness write",
     ("mir-infra/gmir/Effects.cpp", "emitFixedProof", "706d0f42ae05a53833ce0ed2"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query as registers",
     ("mir-infra/gmir/Effects.cpp", "emitFixedProof", "85d3867222dbe91d0ae29f80"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry registers of the query",
+    ("mir-infra/gmir/Effects.cpp", "emitReadProof", "85d3867222dbe91d0ae29f80"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the widths and the numbers of the entry registers, without a value",
     ("mir-infra/gmir/Effects.cpp", "emitReadProof", "104b34a1590f622a71363089"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the reply from the answer of the query",
     ("mir-infra/gmir/Effects.cpp", "emitReadProof", "b56e807f6bf64d352cbffdd0"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: a legal address of the volatile request, from its alignment",
     ("mir-infra/gmir/Effects.cpp", "emitOrderedStores", "0b4edcc6a75262da0fd86402"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the widths and the numbers of the entry registers, without a value",

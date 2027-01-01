@@ -188,6 +188,23 @@ def swapped(type, element):
 
 PACKED = [load("v", B2, type=B2, align=2), f"%n:_(s16) = G_BITCAST %v({B2})", "%r:_(s32) = G_ANYEXT %n(s16)"]
 OPEN = [load("n", "s24", type="s24", align=4), "%r:_(s32) = G_ANYEXT %n(s24)"]
+# The result of a load of one byte, in two steps. The old side selects each high bit of the result.
+BYTE = load("n", "s8", type="s8")
+ONCE = [BYTE, "%r:_(s32) = G_ANYEXT %n(s8)"]
+TWICE = [BYTE, "%h:_(s16) = G_ANYEXT %n(s8)", "%r:_(s32) = G_ANYEXT %h(s16)"]
+EXTENDED = {
+    "extended_twice": (ONCE, TWICE, P, P),
+    "extended_zero": (ONCE, [*TWICE[:2], "%r:_(s32) = G_ZEXT %h(s16)"], P, R),
+    "extended_sign": (ONCE, [BYTE, "%h:_(s16) = G_SEXT %n(s8)", TWICE[2]], P, N),
+    "extended_shifted": (ONCE, [*TWICE[:2], "%i:_(s32) = G_ANYEXT %h(s16)", constant("k", 1), "%r:_(s32) = G_SHL %i, %k(s32)"], N, N),
+    "extended_offset": (ONCE, [*at(1), load("n", "s8", type="s8", base="%q"), *TWICE[1:]], S, None),
+    # The old bits 8 to 15 are one arbitrary value, and the old bits 16 to 31 are 0 (GMIR/MemoryOpened.lean).
+    "extended_masked": ([*TWICE[:2], "%r:_(s32) = G_ZEXT %h(s16)"], [BYTE, "%i:_(s32) = G_ANYEXT %n(s8)", constant("m", 0xffff), "%r:_(s32) = G_AND %i, %m"], P, N),
+    "extended_masked_less": ([*TWICE[:2], "%r:_(s32) = G_ZEXT %h(s16)"],
+                             [BYTE, "%i:_(s32) = G_ANYEXT %n(s8)", constant("m", 0x1ffff), "%r:_(s32) = G_AND %i, %m"], R, N),
+    # The high bits of the old result are 0.
+    "extended_defined": ([BYTE, "%r:_(s32) = G_ZEXT %n(s8)"], TWICE, R, P),
+}
 # One load with other lanes or another size.
 RESHAPED = {
     "lanes": (WHOLE, lanes(H2), P, P),
@@ -240,7 +257,7 @@ PICKED = {
     # A frozen value has no rule here.
     "pick_frozen": ([HALF, pick("u"), "%f:_(s16) = G_FREEZE %u", merge("f", "n")], [*LOADED, pick("v"), merge("v", "l")], S, None),
 }
-LOADS |= OBJECTS | RESHAPED | PICKED
+LOADS |= OBJECTS | RESHAPED | PICKED | EXTENDED
 # A flat pointer, and a constant pointer. A memory operand that names another space than its pointer has no claim.
 ENTRIES = {
     "flat_halves": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),

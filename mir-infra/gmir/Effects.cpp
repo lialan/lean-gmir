@@ -1201,6 +1201,24 @@ static void emitExtensions(raw_ostream &S, StringRef Name, ArrayRef<V> Code,
   S << "]\n";
 }
 
+// The last operation before the returned copy is a G_ANYEXT, or a G_ZEXT of a
+// G_ANYEXT. Return the number of the G_ANYEXT in the program.
+static unsigned returnedOpenBits(const O &Side) {
+  const auto &Code = array(Side, "insts");
+  if (Side.get("observations") || Code.size() < 2)
+    return 0;
+  const auto &Copy = arr(Code.back()), &Last = arr(Code[Code.size() - 2]);
+  if (Copy[3] != "COPY" || integer(Copy[2]) != num(Side, "location") ||
+      arr(arr(Copy[4])[0])[2] != Last[2])
+    return 0;
+  auto Extends = [](const V &I) { return arr(I)[3] == "G_ANYEXT"; };
+  bool Returned = Last[3] == "G_ANYEXT" ||
+                  (Last[3] == "G_ZEXT" && llvm::any_of(Code, [&](const V &I) {
+                     return Extends(I) && arr(I)[2] == arr(arr(Last[4])[0])[2];
+                   }));
+  return Returned ? llvm::count_if(Code, Extends) : 0;
+}
+
 // Common reads share a prefix. Keep distinct accesses in their respective
 // programs so the kernel checks both permissions and returned values.
 static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
@@ -1509,11 +1527,43 @@ def observed (p : Program) : List (Option Nat) :=
   }
   const auto &Before = array(Old, "insts");
   const auto &After = array(obj(Streams[1]), "insts");
-  if (SourceChoice && TargetChoice &&
-      llvm::equal(Before, After, [](const V &A, const V &B) {
-        return ArrayRef<V>(arr(A)).drop_front() ==
-               ArrayRef<V>(arr(B)).drop_front();
-      })) {
+  bool Same = llvm::equal(Before, After, [](const V &A, const V &B) {
+    return ArrayRef<V>(arr(A)).drop_front() == ArrayRef<V>(arr(B)).drop_front();
+  });
+  unsigned Open = Same || !TargetChoice || Volatile ? 0 : returnedOpenBits(Old);
+  if (Open) {
+    // The old side selects the high bits of the new result. `readResults`
+    // compares determined bits only, so it has no value for these bits. The
+    // kernel selects the bits of one returned extension. Each other extension
+    // takes them from an arbitrary register (GMIR/MemoryOpened.lean).
+    bool Returned =
+        Open == 1 && arr(Before[Before.size() - 2])[3] == "G_ANYEXT";
+    S << "def entries : List (Nat × Nat) := [";
+    for (auto [I, W] : llvm::enumerate(array(Binding, "widths")))
+      S << (I ? "," : "") << "(" << W << "," << first + I << ")";
+    S << "]\n";
+    if (Returned)
+      S << R"(theorem verified : dividedOK entries obs (reads ++ beforeSites.map MemoryInst.pure)
+    (reads ++ afterSites.map MemoryInst.pure) = true := by decide +kernel
+theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_divided entries verified
+)";
+    else
+      S << "def opened : List MemoryInst := openedExt " << OpenBase
+        << R"( (reads ++ beforeSites.map MemoryInst.pure)
+def openedP : MemoryProgram := ⟨[⟨opened, .ret ")"
+        << str(Old, "terminal")
+        << R"(" obs⟩], by decide +kernel, by decide +kernel⟩
+theorem verified : dividedOK entries obs opened (reads ++ afterSites.map MemoryInst.pure) = true := by decide +kernel
+theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_opened )"
+        << OpenBase
+        << R"( (hb:=openedP.closed) (kb:=openedP.supported) (by decide +kernel)
+    (MemoryProgram.refines_of_divided (A:=opened) entries verified)
+)";
+    return true;
+  }
+  if (SourceChoice && TargetChoice && Same) {
     S << R"(theorem verified : ChoicesSim {} beforeSites afterSites {} :=
   ChoicesSim.sameCode (xs:=beforeSites) (by decide +kernel)
 )";

@@ -169,6 +169,7 @@ import GMIR.MemoryPicks
 import GMIR.MemorySplit
 import GMIR.MemoryObjects
 import GMIR.MemoryJoined
+import GMIR.MemoryOpened
 import GMIR.MemoryBulkSpec
 import GMIR.MemoryOverlap
 import GMIR.MemoryChoice

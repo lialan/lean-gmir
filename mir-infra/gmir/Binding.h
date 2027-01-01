@@ -237,6 +237,8 @@ const A *opaquePrograms(const O &Binding);
 // The registers of a claim with the inputs of the function, and the two
 // registers with the bounds of an object.
 inline constexpr unsigned EntryBase = 1 << 20, ObjectBase = 1 << 21;
+// The registers with the high bits of the old extensions, after all others.
+inline constexpr unsigned OpenBase = EntryBase + (1 << 16);
 // A counterexample states an object with less than this number of bytes. The
 // kernel looks at each byte, and 5000 bytes need about one second.
 inline constexpr unsigned ObjectLimit = 1 << 14;

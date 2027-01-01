@@ -1610,7 +1610,9 @@ Limits:
   live-in registers of one width, less than 64 bits, next to each other in the list of inputs (`GMIR/MemoryJoined.lean`). The
   tool joins only the longest such group. A lane that an instruction of the function makes has no such proof.
 - A function with `G_ANYEXT`, or with a load that leaves high bits undefined, can be `PROVED` but not `REFUTED`. On the
-  old side, this instruction must be the last one before the result. The reason of an `UNKNOWN` then names `G_ANYEXT`.
+  old side, this instruction must be the last one before the result, or the operand of a last `G_ZEXT`. Then the new side
+  can make each of the high bits in any way, for example with two `G_ANYEXT` (`GMIR/MemoryOpened.lean`). The reason
+  of an `UNKNOWN` then names `G_ANYEXT`.
 - A function with `G_IMPLICIT_DEF` can be `PROVED` but not `REFUTED`. The reason of an `UNKNOWN` then names `G_IMPLICIT_DEF`.
   An address that is a `G_IMPLICIT_DEF` is `UNSUPPORTED`.
   Two old arbitrary values that the new side reads as one value have no proof.
