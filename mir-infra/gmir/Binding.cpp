@@ -98,7 +98,7 @@ static bool preservesDenormals(const O &Facts, unsigned Width) {
              "ieee";
 }
 
-static bool preservesIEEE(const O &Facts, unsigned Width) {
+bool preservesIEEE(const O &Facts, unsigned Width) {
   return preservesDenormals(Facts, Width) &&
          (Facts.get("interface") || flag(object(Facts, "amdgpu"), "ieee"));
 }
@@ -2225,7 +2225,8 @@ struct Scalar {
           return fail("unsupported floating selection shape or flags");
         bool Bound = !Extreme && !Selection && isFPBound(n.op);
         bool Canon = n.op == "G_FCANONICALIZE";
-        bool FMA = FPProgram && (n.op == "G_FMA" || n.op == "G_FMAD");
+        bool FMA = FPProgram &&
+                   (n.op == "G_FMA" || n.op == "G_FMAD" || n.op == DivFmas);
         bool UnaryFP =
             FPProgram && (n.op == "G_FSQRT" || n.op == "G_AMDGPU_CLAMP" ||
                           !fpRounding(n.op).empty());
@@ -2867,9 +2868,10 @@ static bool isFloatOperation(const O &Facts, const Node &N, bool ReadFP,
          N.op == "G_CONSTANT" || N.op == "G_BITCAST" || N.op == "G_TRUNC" ||
          N.op == "G_ZEXT" || N.op == "G_ANYEXT" || N.op == "G_XOR" ||
          N.op == "G_AND" || N.op == "G_FMA" || N.op == "G_FMAD" ||
-         N.op == "G_FNEG" || N.op == "G_FABS" || N.op == "G_FPEXT" ||
-         N.op == "G_FPTRUNC" || N.op == "G_FCANONICALIZE" ||
-         N.op == "G_FSQRT" || !fpRounding(N.op).empty() || isIntToFP(N.op) ||
+         N.op == DivFmas || N.op == "G_FNEG" || N.op == "G_FABS" ||
+         N.op == "G_FPEXT" || N.op == "G_FPTRUNC" ||
+         N.op == "G_FCANONICALIZE" || N.op == "G_FSQRT" ||
+         !fpRounding(N.op).empty() || isIntToFP(N.op) ||
          !fpArithmetic(N.op).empty() || isFPToInt(N.op) || N.op == "G_SELECT" ||
          N.op == "G_SEXT" || N.op == "G_SEXT_INREG" || N.op == "G_LSHR" ||
          N.op == "G_SHL" || N.op == "G_OR" || N.op == "G_ADD" ||
@@ -4319,8 +4321,8 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
   auto IsUnsupported = [](const V &B) {
     return str(obj(B), "kind") == "UNSUPPORTED";
   };
-  // An atomic access outside the changed region needs no model.
-  if (Expanded->Atomics) {
+  // An atomic access or an intrinsic outside the changed region needs no model.
+  if (Expanded->Atomics || Expanded->Intrinsics) {
     O Whole;
     auto Binding = bindExpanded(P, Analysis, Whole, Profile, ComposeRegions);
     if (!IsUnsupported(Binding)) {

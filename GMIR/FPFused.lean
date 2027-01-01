@@ -44,6 +44,33 @@ def fused (x y z : Nat) : Option Nat :=
     else if b < a then some (f.roundSign p (a - b) f.one)
     else some (f.roundSign t (b - a) f.one)
 
+/-- `(x * y + z) * (n / d)` with one rounding, or `none` for an invalid operation. -/
+def fusedBy (n d x y z : Nat) : Option Nat :=
+  let p := (f.sign x + f.sign y) % 2
+  let t := f.sign z
+  if f.isInf x && f.isZero y || f.isZero x && f.isInf y then none
+  else if f.isInf x || f.isInf y then if f.isInf z && t != p then none else some (f.inf p)
+  else if f.isInf z then some z
+  else
+    let a := f.units x * f.units y
+    let b := f.units z * f.one
+    if p = t then some (f.roundSign p ((a + b) * n) (f.one * d))
+    else if a = b then some 0
+    else if b < a then some (f.roundSign p ((a - b) * n) (f.one * d))
+    else some (f.roundSign t ((b - a) * n) (f.one * d))
+
+/-- The factor 1 gives the operation without a scale. -/
+theorem fusedBy_one (x y z : Nat) : f.fusedBy 1 1 x y z = f.fused x y z := by
+  simp only [fusedBy, fused, Nat.mul_one]
+
+/-- V_DIV_FMAS_F32 and V_DIV_FMAS_F64 if the condition bit is set. The result of the multiply and add has the factor
+    `2 ^ 64` for `f32` and `2 ^ 128` for `f64`, or the inverse factor. The exponent of the addend selects one of the two.
+    There is ONE rounding, after the scale. A scale of the rounded result would round a subnormal two times. The source is
+    `divisionFmas` in RjArith/Amdgpu/Fp/Div.lean. tests/machine/DivisionBridge.lean compares the two. -/
+def divFmas (x y z : Nat) : Option Nat :=
+  let k := 2 ^ (if f.width = 32 then 64 else 128)
+  if f.exponent z > f.bias then f.fusedBy k 1 x y z else f.fusedBy 1 k x y z
+
 variable {f : FPFormat}
 
 private theorem one_pos (f : FPFormat) : 0 < f.one := Nat.two_pow_pos _

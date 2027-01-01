@@ -6,6 +6,7 @@
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/IR/InstrTypes.h"
+#include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/Support/AtomicOrdering.h"
 #include "llvm/Support/MathExtras.h"
 #include <array>
@@ -29,6 +30,22 @@ static StringRef reductionStep(StringRef Op) {
       .Case("G_VECREDUCE_FMAXIMUMNUM", "G_FMAXIMUMNUM")
       .Case("G_VECREDUCE_FMINIMUMNUM", "G_FMINIMUMNUM")
       .Default({});
+}
+// An intrinsic of AMDGPU with a floating-point result that depends only on the
+// bits of its operands, or 0.
+static unsigned exactIntrinsic(const O &MI) {
+  if (str(MI, "mnemonic") != "G_INTRINSIC")
+    return 0;
+  for (const auto &Arg : array(MI, "operands"))
+    if (auto ID = obj(Arg).getInteger("intrinsicID"))
+      return llvm::is_contained(
+                 {Intrinsic::amdgcn_fract, Intrinsic::amdgcn_fmul_legacy,
+                  Intrinsic::amdgcn_div_scale, Intrinsic::amdgcn_div_fmas,
+                  Intrinsic::amdgcn_div_fixup},
+                 *ID)
+                 ? *ID
+                 : 0;
+  return 0;
 }
 static bool isSequential(StringRef Op) {
   return Op.starts_with("G_VECREDUCE_SEQ_");
@@ -1313,6 +1330,308 @@ struct Expander {
     return true;
   }
 
+  // The exact intrinsics of AMDGPU. Each expansion has the value of the
+  // rocjitsu model of the instruction that AMDGPUInstructionSelector.cpp
+  // selects. tests/machine/DivisionBridge.lean compares the two.
+  //
+  // A NaN result is a NaN of the rule in LangRef, "Behavior of Floating-Point
+  // NaN values". The NaN of the instruction is one of this set.
+  struct Format {
+    unsigned Width, Fraction, Bias;
+    const char *Name;
+  };
+  std::optional<Format> format(unsigned Reg) const {
+    return llvm::StringSwitch<std::optional<Format>>(type(Reg))
+        .Case("f16", Format{16, 10, 15, "half"})
+        .Case("f32", Format{32, 23, 127, "float"})
+        .Case("f64", Format{64, 52, 1023, "double"})
+        .Default(std::nullopt);
+  }
+  // A floating-point constant with the type of `Reg`.
+  unsigned constantLike(unsigned Reg, const Format &F, const APInt &Bits) {
+    unsigned Dst = clone(Reg);
+    SmallString<32> Text;
+    Bits.toString(Text, 16, false);
+    emit(TargetOpcode::G_FCONSTANT, "G_FCONSTANT", 0, Dst, {});
+    auto &Args = *Rows.back().getAsObject()->getArray("operands");
+    Args.push_back(O{{"kind", unsigned(MachineOperand::MO_FPImmediate)},
+                     {"operand", 1},
+                     {"targetFlags", 0},
+                     {"width", F.Width},
+                     {"fpFormat", F.Name},
+                     {"bits", Text.str().lower()}});
+    return Dst;
+  }
+  unsigned number(unsigned Width, uint64_t Value) {
+    return literal(APInt(Width, Value, /*isSigned=*/false,
+                         /*implicitTrunc=*/true));
+  }
+  unsigned binary(unsigned Opcode, StringRef Name, StringRef Type, unsigned X,
+                  unsigned Y) {
+    unsigned Dst = value(Type);
+    emit(Opcode, Name, 0, Dst, {X, Y});
+    return Dst;
+  }
+  unsigned test(CmpInst::Predicate Code, StringRef Name, unsigned X,
+                unsigned Y) {
+    return compare(Name, Code, value("i1"), X, Y);
+  }
+  unsigned floatTest(CmpInst::Predicate Code, unsigned Flags, unsigned X,
+                     unsigned Y) {
+    unsigned Dst = value("i1");
+    emit(TargetOpcode::G_FCMP, "G_FCMP", Flags, Dst, {X, Y});
+    auto &Args = *Rows.back().getAsObject()->getArray("operands");
+    Args.insert(Args.begin() + 1,
+                O{{"kind", unsigned(MachineOperand::MO_Predicate)},
+                  {"targetFlags", 0},
+                  {"predicate", unsigned(Code)}});
+    for (auto [I, Arg] : llvm::enumerate(Args))
+      (*Arg.getAsObject())["operand"] = I;
+    return Dst;
+  }
+  unsigned select(unsigned Flags, unsigned Like, unsigned Test, unsigned X,
+                  unsigned Y) {
+    unsigned Dst = clone(Like);
+    emit(TargetOpcode::G_SELECT, "G_SELECT", Flags, Dst, {Test, X, Y});
+    return Dst;
+  }
+  // The bits of a number, and its exponent field.
+  unsigned pattern(unsigned Reg, const Format &F) {
+    unsigned Dst = value("i" + std::to_string(F.Width));
+    emit(TargetOpcode::G_BITCAST, "G_BITCAST", 0, Dst, Reg);
+    return Dst;
+  }
+  unsigned exponent(unsigned Bits, const Format &F) {
+    auto Type = "i" + std::to_string(F.Width);
+    unsigned High = binary(TargetOpcode::G_LSHR, "G_LSHR", Type, Bits,
+                           number(F.Width, F.Fraction));
+    return binary(TargetOpcode::G_AND, "G_AND", Type, High,
+                  number(F.Width, 2 * F.Bias + 1));
+  }
+
+  // V_FRACT, `looseValue .fract` and `F64.fract`: x - floor(x) with one
+  // rounding, and at most the largest number below 1. An infinity gives a NaN,
+  // because the difference of two equal infinities is invalid. The flags apply
+  // to the operand and the result of the difference. Its operand x is an
+  // infinity or a NaN if and only if the floor is one.
+  bool fraction(const Format &F, unsigned Flags, ArrayRef<unsigned> Regs) {
+    unsigned Dst = Regs[0], X = Regs[1];
+    unsigned Floor = clone(Dst), Rest = clone(Dst);
+    emit(TargetOpcode::G_FFLOOR, "G_FFLOOR", 0, Floor, X);
+    emit(TargetOpcode::G_FSUB, "G_FSUB", Flags, Rest, {X, Floor});
+    unsigned Limit = constantLike(
+        Dst, F, APInt(F.Width, (uint64_t(F.Bias) << F.Fraction) - 1));
+    unsigned Above = floatTest(CmpInst::FCMP_OGT, 0, Rest, Limit);
+    emit(TargetOpcode::G_SELECT, "G_SELECT", 0, Dst, {Above, Limit, Rest});
+    return true;
+  }
+
+  // V_MUL_LEGACY_F32 and V_MUL_DX9_ZERO_F32, `legacyMulValue`: +0 if an operand
+  // is a zero, and the product if not. The comparisons have the promises about
+  // the operands, because the select does not read each product.
+  bool legacyProduct(const Format &F, unsigned Flags, ArrayRef<unsigned> Regs) {
+    unsigned Dst = Regs[0], X = Regs[1], Y = Regs[2];
+    unsigned Promise =
+        Flags & (MachineInstr::FmNoNans | MachineInstr::FmNoInfs);
+    unsigned Zero = constantLike(Dst, F, APInt(F.Width, 0));
+    unsigned Either = binary(TargetOpcode::G_OR, "G_OR", "i1",
+                             floatTest(CmpInst::FCMP_OEQ, Promise, X, Zero),
+                             floatTest(CmpInst::FCMP_OEQ, Promise, Y, Zero));
+    unsigned Product = clone(Dst);
+    emit(TargetOpcode::G_FMUL, "G_FMUL", Flags, Product, {X, Y});
+    emit(TargetOpcode::G_SELECT, "G_SELECT", Flags & MachineInstr::FmNsz, Dst,
+         {Either, Zero, Product});
+    return true;
+  }
+
+  // V_DIV_SCALE, `divisionScale`. selectDivScale of AMDGPUInstructionSelector
+  // gives the instruction the selected operand, the denominator and the
+  // numerator. The value is the selected operand times 1, 2 ^ K or 2 ^ -K. The
+  // exponent fields of the two operands select the factor. So the one rounding
+  // is that of the product. The model compares the selected operand with the
+  // denominator. Only a difference of at least `Far` uses this result, and
+  // equal operands have the difference 0. So the immediate decides it.
+  //
+  // RDNA has an overflow for a factor 2 ^ -K and a small operand. This cannot
+  // occur here: the factor needs a denominator with a large exponent, and a
+  // selected numerator that is not more than `Far` below it.
+  bool divisionScale(const Format &F, bool Numerator, ArrayRef<unsigned> Regs) {
+    unsigned Dst = Regs[0], Flag = Regs[1], N = Regs[2], D = Regs[3];
+    unsigned Far = F.Width == 32 ? 96 : 768, K = F.Width == 32 ? 64 : 128;
+    auto Type = "i" + std::to_string(F.Width);
+    unsigned NE = exponent(pattern(N, F), F), DE = exponent(pattern(D, F), F);
+    unsigned Delta = binary(TargetOpcode::G_SUB, "G_SUB", Type, NE, DE);
+    unsigned Above =
+        test(CmpInst::ICMP_SGE, "sge", Delta, number(F.Width, uint64_t(Far)));
+    unsigned Below =
+        test(CmpInst::ICMP_SLE, "sle", Delta, number(F.Width, -uint64_t(Far)));
+    emit(TargetOpcode::G_OR, "G_OR", 0, Flag, {Above, Below});
+    auto Power = [&](int Exponent) {
+      return constantLike(
+          Dst, F, APInt(F.Width, uint64_t(F.Bias + Exponent) << F.Fraction));
+    };
+    unsigned One = Power(0), Up = Power(K), Down = Power(-int(K));
+    // The cases of the model, from the last one to the first one.
+    unsigned Factor = select(
+        0, Dst,
+        test(CmpInst::ICMP_ULE, "ule", NE, number(F.Width, F.Fraction + 1)), Up,
+        One);
+    Factor = select(0, Dst, Below, Numerator ? Up : One, Factor);
+    unsigned Large =
+        test(CmpInst::ICMP_UGE, "uge", DE, number(F.Width, 2 * F.Bias - 1));
+    Factor =
+        select(0, Dst, Large,
+               Numerator ? select(0, Dst, Below, One, Down) : Down, Factor);
+    Factor =
+        select(0, Dst, test(CmpInst::ICMP_EQ, "eq", DE, number(F.Width, 0)), Up,
+               Factor);
+    Factor = select(0, Dst, Above, Numerator ? One : Up, Factor);
+    unsigned Product = clone(Dst);
+    emit(TargetOpcode::G_FMUL, "G_FMUL", 0, Product,
+         {Numerator ? N : D, Factor});
+    // A zero operand gives the default NaN of the architecture.
+    unsigned Zero = constantLike(Dst, F, APInt(F.Width, 0));
+    unsigned Either = binary(TargetOpcode::G_OR, "G_OR", "i1",
+                             floatTest(CmpInst::FCMP_OEQ, 0, N, Zero),
+                             floatTest(CmpInst::FCMP_OEQ, 0, D, Zero));
+    unsigned Default = constantLike(
+        Dst, F, APInt::getHighBitsSet(F.Width, F.Width - F.Fraction + 1));
+    emit(TargetOpcode::G_SELECT, "G_SELECT", 0, Dst,
+         {Either, Default, Product});
+    return true;
+  }
+
+  // V_DIV_FMAS, `divisionFmas`. The name after the colon is the operation
+  // FPModed.divFmas of GMIR/FPModed.lean.
+  bool divisionSum(ArrayRef<unsigned> Regs) {
+    unsigned Dst = Regs[0], Plain = clone(Dst), Scaled = clone(Dst);
+    emit(TargetOpcode::G_FMA, "G_FMA", 0, Plain, Regs.slice(1, 3));
+    emit(TargetOpcode::G_FMA, DivFmas, 0, Scaled, Regs.slice(1, 3));
+    emit(TargetOpcode::G_SELECT, "G_SELECT", 0, Dst, {Regs[4], Scaled, Plain});
+    return true;
+  }
+
+  // V_DIV_FIXUP, `fixupValue`. If an operand of the division is a NaN, an
+  // infinity or a zero, the result is that of the division C / B. If not, the
+  // result has the sign of the division, and the magnitude of the quotient P. A
+  // magnitude above the one of infinity becomes infinity. A division far below
+  // the least subnormal number gives a zero. f16 does not have this last rule.
+  bool divisionFixup(const Format &F, ArrayRef<unsigned> Regs) {
+    unsigned Dst = Regs[0], P = Regs[1], B = Regs[2], C = Regs[3];
+    auto Type = "i" + std::to_string(F.Width);
+    auto Special = [&](unsigned Reg) {
+      unsigned Result = value("i1");
+      emit(TargetOpcode::G_IS_FPCLASS, "G_IS_FPCLASS", 0, Result, Reg);
+      auto &Args = *Rows.back().getAsObject()->getArray("operands");
+      Args.push_back(O{{"kind", unsigned(MachineOperand::MO_Immediate)},
+                       {"operand", 2},
+                       {"targetFlags", 0},
+                       {"imm", std::to_string(fcNan | fcInf | fcZero)}});
+      return Result;
+    };
+    unsigned Exact =
+        binary(TargetOpcode::G_OR, "G_OR", "i1", Special(B), Special(C));
+    unsigned Ratio = clone(Dst);
+    emit(TargetOpcode::G_FDIV, "G_FDIV", 0, Ratio, {C, B});
+    unsigned PB = pattern(P, F), BB = pattern(B, F), CB = pattern(C, F);
+    // The select does not read P if it takes the division. A poison P must also
+    // give a poison result there. So the condition has a test of P, which is
+    // false for each number.
+    Exact = binary(TargetOpcode::G_OR, "G_OR", "i1", Exact,
+                   test(CmpInst::ICMP_ULT, "ult", PB, number(F.Width, 0)));
+    auto Mask = [&](unsigned Reg, const APInt &Bits) {
+      return binary(TargetOpcode::G_AND, "G_AND", Type, Reg, literal(Bits));
+    };
+    unsigned Sign = Mask(binary(TargetOpcode::G_XOR, "G_XOR", Type, BB, CB),
+                         APInt::getSignMask(F.Width));
+    unsigned Magnitude =
+        binary(TargetOpcode::G_SMIN, "G_SMIN", Type,
+               Mask(PB, APInt::getSignedMaxValue(F.Width)),
+               number(F.Width, uint64_t(2 * F.Bias + 1) << F.Fraction));
+    if (F.Width != 16) {
+      unsigned Delta = binary(TargetOpcode::G_SUB, "G_SUB", Type,
+                              exponent(CB, F), exponent(BB, F));
+      unsigned Tiny = test(CmpInst::ICMP_SLT, "slt", Delta,
+                           number(F.Width, -uint64_t(F.Bias + F.Fraction)));
+      unsigned Kept = value(Type);
+      emit(TargetOpcode::G_SELECT, "G_SELECT", 0, Kept,
+           {Tiny, number(F.Width, 0), Magnitude});
+      Magnitude = Kept;
+    }
+    unsigned Joined = binary(TargetOpcode::G_OR, "G_OR", Type, Sign, Magnitude);
+    unsigned Fixed = clone(Dst);
+    emit(TargetOpcode::G_BITCAST, "G_BITCAST", 0, Fixed, Joined);
+    emit(TargetOpcode::G_SELECT, "G_SELECT", 0, Dst, {Exact, Ratio, Fixed});
+    return true;
+  }
+
+  // The generations whose instruction has a model in rocjitsu. The
+  // instructions of older ones are different. For example V_FRACT of SI and CI
+  // "mishandles infinities, may return 1.0" (IntrinsicsAMDGPU.td).
+  static bool hasModel(StringRef CPU, unsigned ID, unsigned Width) {
+    if (llvm::is_contained({"gfx1100", "gfx1101", "gfx1102", "gfx1103",
+                            "gfx1200", "gfx1201", "gfx1250"},
+                           CPU))
+      return true;
+    return Width != 16 && (CPU == "gfx942" || CPU == "gfx950" ||
+                           (CPU == "gfx908" && ID == Intrinsic::amdgcn_fract));
+  }
+  bool intrinsic(const O &MI) {
+    unsigned ID = exactIntrinsic(MI), Flags = num(MI, "flags");
+    A Kept(array(MI, "operands"));
+    unsigned Defs = ID == Intrinsic::amdgcn_div_scale ? 2 : 1;
+    auto Name = str(obj(Kept[Defs]), "intrinsic");
+    Kept.erase(Kept.begin() + Defs);
+    std::optional<StringRef> Choice;
+    if (Defs == 2) {
+      Choice = obj(Kept.back()).getString("imm");
+      Kept.pop_back();
+    }
+    auto Regs = registers(O{{"operands", std::move(Kept)}}, Defs);
+    unsigned Uses = ID == Intrinsic::amdgcn_fract       ? 1
+                    : ID == Intrinsic::amdgcn_div_fmas  ? 4
+                    : ID == Intrinsic::amdgcn_div_fixup ? 3
+                                                        : 2;
+    if (!Regs || Regs->size() != Defs + Uses ||
+        (Defs == 2 && (!Choice || (*Choice != "0" && *Choice != "1"))))
+      return fail(Name + ": unsupported operands");
+    auto F = format(Regs->front());
+    for (auto [I, Reg] : llvm::enumerate(*Regs)) {
+      bool Flag =
+          (Defs == 2 && I == 1) || (ID == Intrinsic::amdgcn_div_fmas && I == 4);
+      if (Flag ? type(Reg) != "i1" && type(Reg) != "s1"
+               : type(Reg) != type(Regs->front()))
+        F.reset();
+    }
+    if (!F || (F->Width != 32 && ID == Intrinsic::amdgcn_fmul_legacy) ||
+        (F->Width == 16 && Defs == 2) ||
+        (F->Width == 16 && ID == Intrinsic::amdgcn_div_fmas))
+      return fail(Name + ": unsupported type " + type(Regs->front()));
+    if (!hasModel(str(Facts, "cpu"), ID, F->Width))
+      return fail(Name + ": no model for the CPU " + str(Facts, "cpu"));
+    if (!preservesIEEE(Facts, F->Width))
+      return fail(Name + ": requires IEEE mode with preserved denormals");
+    bool Division =
+        ID != Intrinsic::amdgcn_fract && ID != Intrinsic::amdgcn_fmul_legacy;
+    if (Flags &
+        ~(Division ? 0u
+                   : unsigned(MachineInstr::FmNoNans | MachineInstr::FmNoInfs |
+                              MachineInstr::FmNsz)))
+      return fail(Name + ": instruction flags");
+    switch (ID) {
+    case Intrinsic::amdgcn_fract:
+      return fraction(*F, Flags, *Regs);
+    case Intrinsic::amdgcn_fmul_legacy:
+      return legacyProduct(*F, Flags, *Regs);
+    case Intrinsic::amdgcn_div_scale:
+      return divisionScale(*F, *Choice == "1", *Regs);
+    case Intrinsic::amdgcn_div_fmas:
+      return divisionSum(*Regs);
+    default:
+      return divisionFixup(*F, *Regs);
+    }
+  }
+
   // Does the other side join two results of `Step`, and with which lanes does
   // it apply `Step` to a vector? Both answers only select an order.
   std::pair<bool, unsigned> shapeOf(StringRef Step) const {
@@ -2179,6 +2498,8 @@ struct Expander {
         }
       if (Name == "G_FMODF")
         Done = modf(MI);
+      else if (exactIntrinsic(MI))
+        Done = intrinsic(MI);
       else if (Wide) {
         unsigned Dst = registers(MI, 1)->front();
         bool Same = bits(type(Dst)) == bits(type(Source));
@@ -3372,7 +3693,7 @@ std::optional<ExpandedPair> splitUndefined(const Pair &P, const O &Analysis,
 
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
   const V *Endpoints[] = {&P.old, &P.now};
-  bool Any = false, NewUnordered = false, Straight = false;
+  bool Any = false, NewUnordered = false, Straight = false, Intrinsics = false;
   bool Inline[2] = {false, false};
   std::set<std::string> Free;
   for (unsigned Side : {0u, 1u})
@@ -3383,7 +3704,8 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
         Inline[Side] = true;
       else
         Straight |= isIndexed(Name) || isBlock(Name);
-      Any |= Name == "G_FMODF" || isSequential(Name) || Straight;
+      Intrinsics |= exactIntrinsic(obj(Row)) != 0;
+      Any |= Name == "G_FMODF" || Intrinsics || isSequential(Name) || Straight;
       if (!isUnorderedExtreme(Name))
         continue;
       if (Side)
@@ -3416,6 +3738,7 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
   ExpandedPair Result{P, {}, {}, {}, {}, {}};
   A Accesses[2], Open, Slots;
   Result.OpenRanges = OpenRanges;
+  Result.Intrinsics = Intrinsics;
   if (Unordered)
     for (const auto &Name : Free)
       Result.FreeOrder.push_back(Name);

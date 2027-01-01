@@ -21,24 +21,28 @@ namespace GMIR
 
 inductive FPModed where
   | arith (op : FPArithOp) | root | fma | read
+  /-- llvm.amdgcn.div.fmas if its condition is true (`FPFormat.divFmas`). -/
+  | divFmas
   deriving DecidableEq
 
 namespace FPModed
 
 def name : FPModed → String
-  | arith op => op.name | root => "root" | fma => "fma" | read => "read"
+  | arith op => op.name | root => "root" | fma => "fma" | read => "read" | divFmas => "divFmas"
 
 /-- The operation of the extra payloads. -/
 def key (f : FPFormat) : FPModed → String
   | arith op => arithKey op f | root => "G_FSQRT:" ++ f.name | fma => "G_FMA:" ++ f.name | read => "G_FCMP:" ++ f.name
+  | divFmas => "llvm.amdgcn.div.fmas:" ++ f.name
 
 /-- The operands of the operation. The other registers of the instruction have no effect on a value. -/
 def ins : FPModed → Nat → Nat → Nat → List Nat
-  | arith _, x, y, _ => [x, y] | fma, x, y, z => [x, y, z] | root, x, _, _ | read, x, _, _ => [x]
+  | arith _, x, y, _ => [x, y] | fma, x, y, z | divFmas, x, y, z => [x, y, z] | root, x, _, _ | read, x, _, _ => [x]
 
 /-- The number for operands that are not NaNs, or `none` for an invalid operation. -/
 def number (f : FPFormat) : FPModed → Nat → Nat → Nat → Option Nat
   | arith op, x, y, _ => f.arith op x y | root, x, _, _ => f.root x | fma, x, y, z => f.fused x y z | read, x, _, _ => some x
+  | divFmas, x, y, z => f.divFmas x y z
 
 def value (o : FPModed) (f : FPFormat) (x y z : Nat) : Option Nat :=
   if (o.ins x y z).any f.isNaN then none else o.number f x y z

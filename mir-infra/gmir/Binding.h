@@ -141,6 +141,9 @@ inline bool isScan(StringRef Op) {
 // (IntrinsicsAMDGPU.td). V_FFBH_I32 and S_FLBIT_I32 select it in each
 // generation. The value is AMDGPUGMIR.signScan.
 inline constexpr StringLiteral SignScan = "G_INTRINSIC:llvm.amdgcn.sffbh";
+// llvm.amdgcn.div.fmas if its condition is true, from expandOperations. The
+// operation is FPModed.divFmas.
+inline constexpr StringLiteral DivFmas = "G_FMA:divFmas";
 // The generic operation of an integer minimum or maximum of three values:
 // AMDGPUGMIR.smin3, smax3, umin3 and umax3.
 inline StringRef extremeOfThree(StringRef Op) {
@@ -228,6 +231,8 @@ struct ExpandedPair {
   // The equal ranges of a copy have two rules. A part of a copy has more than
   // one byte.
   bool OpenRanges = false, WideCopy = false;
+  // A side has an AMDGPU intrinsic with steps in generic opcodes.
+  bool Intrinsics = false;
   // The accesses of a function with an atomic access, if both sides have equal
   // ones. `Unproved` has the reason if they are different.
   std::optional<O> Atomics;
@@ -246,6 +251,8 @@ struct ExpandedPair {
   std::optional<std::array<ObjectRows, 2>> Object;
 };
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis);
+// The mode of the function for a format: IEEE, with preserved denormals.
+bool preservesIEEE(const O &Facts, unsigned Width);
 // The object condition of `inbounds`, as an operation without a known meaning.
 // No opcode of LLVM has a period in its name.
 constexpr llvm::StringLiteral InBoundsCheck = "G_PTR_ADD.inbounds";

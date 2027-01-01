@@ -67,7 +67,7 @@ ANSWERS = {
                      "reciprocal_back", "five_thirds_f16", "five_thirds_f32", "five_thirds_f64", "divisor_subnormal", "reassociate", "reassociate_product",
                      "kept_reassociate"), LICENSED),
     **dict.fromkeys(("fuse_witness_kept", "gap_nsz_select", "approx_fsin_kept", "approx_flog2_kept"), PROVED),
-    **dict.fromkeys(("approx_frem", "approx_fldexp", "approx_fmodf"), REFUTED),
+    **dict.fromkeys(("approx_frem", "approx_fldexp", "approx_fmodf", "approx_div_fixup"), REFUTED),
     **dict.fromkeys(("fuse_reassociate", "fuse_witness_only_add", "contract_2_24", "reassociate_inner", "reassociate_outer",
                      "reassociate_two_uses", "no_union", "no_union_reassociate", "reciprocal_nested", "fuse_witness_only_mul",
                      "nsz_two_uses", "nsz_users_equal", "nsz_users_equal_minus"), None)}
@@ -238,7 +238,8 @@ class Production(Verdicts, unittest.TestCase):
         and G_FMODF are exact, and their result is not their operand."""
         self.assertEqual(len(APPROXIMATE), 38)
         self.decided(PROVED, "approx_fsin_kept", "approx_flog2_kept")
-        self.decided(REFUTED, "approx_frem", "approx_fldexp", "approx_fmodf")
+        # llvm.amdgcn.div.fixup is also exact.
+        self.decided(REFUTED, "approx_frem", "approx_fldexp", "approx_fmodf", "approx_div_fixup")
         self.refused(*(n for n in APPROXIMATE if n not in ANSWERS))
 
 
