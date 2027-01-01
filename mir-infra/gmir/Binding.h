@@ -7,6 +7,9 @@ struct IntegerShape {
 };
 unsigned aarch64Width(StringRef Reg);
 IntegerShape integerShape(StringRef Type, unsigned MaxWidth = 256);
+// The largest width of a scalar in an AMDGPU function. Lean has no limit for
+// the width of a value, but gmirProgram% (GMIR/Quote.lean) has this one.
+inline constexpr unsigned WideScalarLimit = 2048;
 // The position that a G_CONSTANT gives to an element insertion or extraction,
 // if it is a lane of the vector.
 std::optional<unsigned> constantLane(const Graph &G, unsigned I,

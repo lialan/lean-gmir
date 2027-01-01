@@ -292,8 +292,15 @@ def instructionBounded (maxCost : Nat) (_ : Guard) (op : String) (ws : List Nat)
 
 def instruction := instructionBounded 256
 
-def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
+/-- `maxWidth` is the width limit of the inputs. Only `defined` can have an input of
+    more than 256 bits, because it does not read the bits. -/
+def decodeAtom (ws : Array Nat) (g : Json) (maxWidth : Nat := 256) : Result Guard := do
   match (← g.getArr?).toList with
+  | [.str "defined",w,i] =>
+    let n ← boundedWidth maxWidth w
+    let k ← i.getNat?
+    if ws[k]? != some n then throw "guard operand"
+    return .defined n k
   | [.str "fits32",.bool s] =>
     if ws != #[32] then throw "integer conversion guard"
     return .fits s
@@ -395,7 +402,6 @@ def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
     match op with
     | "nonzero" => return .fact n k .nonzero
     | "powerof2" => return .fact n k .powerOfTwo
-    | "defined" => return .defined n k
     | "ones" => return .ones n k
     | "zero" => return .zero n k
     | _ => throw "guard"
@@ -463,12 +469,13 @@ def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
   | _ => throw "guard shape"
 
 /-- Vector guards expand to one scalar atom per lane, in input order. -/
-def decodeGuard (ws : Array Nat) (g : Json) (limit : Nat := 256) : Result Guard := do
+def decodeGuard (ws : Array Nat) (g : Json) (limit : Nat := 256) (maxWidth : Nat := 256) :
+    Result Guard := do
   match limit, (← g.getArr?).toList with
   | fuel+1, [.str "and",l,r] =>
-    return .conj (← decodeAtom ws l) (← decodeGuard ws r fuel)
+    return .conj (← decodeAtom ws l maxWidth) (← decodeGuard ws r fuel maxWidth)
   | 0, _ => throw "too many guards"
-  | _, _ => decodeAtom ws g
+  | _, _ => decodeAtom ws g maxWidth
 
 def decodeBounded (maxInputs maxNodes maxWidth : Nat)
     (decodeNode : Guard → String → List Nat → List Term → Result (List Term))
@@ -477,7 +484,7 @@ def decodeBounded (maxInputs maxNodes maxWidth : Nat)
   let nodes ← (← j.getObjVal? "nodes").getArr?
   let outputs ← (← j.getObjVal? "outputs").getArr?
   if ws.size > maxInputs || nodes.size > maxNodes || outputs.isEmpty || outputs.size > 64 then throw "size"
-  let g ← decodeGuard ws (← j.getObjVal? "guard")
+  let g ← decodeGuard ws (← j.getObjVal? "guard") (maxWidth := maxWidth)
   let mut ns := #[]
   for n in nodes do
     let [.str op, .arr widths, .arr args] := (← n.getArr?).toList | throw "node"

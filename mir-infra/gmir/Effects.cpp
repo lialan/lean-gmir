@@ -454,7 +454,9 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
           if (Inputs[Index] != W) {
             PlanText << " (.resize false (.input (n:=" << Inputs[Index] << ") "
                      << Loc << "))";
-            Witness = appendScalar(Nodes, "G_TRUNC", A{W}, A{Witness});
+            Witness = appendScalar(
+                Nodes, integer(Inputs[Index]) < W ? "G_ZEXT" : "G_TRUNC", A{W},
+                A{Witness});
           } else {
             PlanText << " (.input " << Loc << ")";
           }

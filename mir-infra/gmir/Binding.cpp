@@ -447,11 +447,6 @@ struct Scalar {
              (Object.getAsObject() &&
               Object.getAsObject()->getString("kind") == "ir");
     };
-    // A wide GPU tuple is one scalar, including its poison state. Only
-    // copies and splits can exceed the ordinary scalar decoder's budget.
-    bool TupleOnly = gpu && llvm::all_of(g.nodes, [](const auto &N) {
-                       return N.op == "COPY" || N.op == "G_UNMERGE_VALUES";
-                     });
     auto Properties = str(f, "properties");
     bool Banked = gpu && StringRef(Properties).contains("Legalized") &&
                   StringRef(Properties).contains("RegBankSelected");
@@ -552,7 +547,7 @@ struct Scalar {
         IEEERegisters.insert(num(o, "vreg"));
       if (Element == "bf16")
         BFloatRegisters.insert(num(o, "vreg"));
-      auto Shape = integerShape(l.value_or(""), TupleOnly ? 1024 : 256);
+      auto Shape = integerShape(l.value_or(""), gpu ? WideScalarLimit : 256);
       // A virtual VCC condition represents one bit per execution lane.
       // Physical wave masks are outside the lane-local model.
       bool Predicate = gpu && o.getString("bank") == "VCC" &&
@@ -625,7 +620,7 @@ struct Scalar {
     for (auto &Reg : live) {
       auto Shape = EntryViews.count(Reg) ? EntryViews.at(Reg)
                                          : IntegerShape{1, regWidth(Reg)};
-      if (Shape.Width > 256 && (!TupleOnly || !EntryViews.count(Reg)))
+      if (Shape.Width > 256 && !EntryViews.count(Reg))
         return fail("untyped wide tuple");
       for (unsigned K = 0; K < Shape.Count; ++K) {
         auto Name = Shape.location(Reg, K);
@@ -1133,9 +1128,8 @@ struct Scalar {
             if (Coined || SourcePick)
               Widths.push_back(CoinWidth);
             if (CoinWidth != W) {
-              if (CoinWidth < W)
-                return fail("narrow target choice");
-              Coin = appendScalar(nodes, "G_TRUNC", A{W}, A{Coin});
+              Coin = appendScalar(nodes, CoinWidth < W ? "G_ZEXT" : "G_TRUNC",
+                                  A{W}, A{Coin});
             }
             if (Pick) {
               if (Coined || SourcePick)
@@ -3337,6 +3331,23 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     s.PairedChoices =
         (Vector || Frexp || Moved || s.WidePick) && Before && After;
     s.FixChoices = Before != After || s.PairedChoices;
+    // The cut needs a value of the prefix that the tail reads. There is none if
+    // each side starts with its only choice, an undefined value. Then the
+    // source takes the choice of the target. The widths can be different.
+    auto StartsWithPick = [&](const Graph &G) {
+      return G.nodes.front().op == "G_IMPLICIT_DEF" &&
+             llvm::count_if(G.nodes, [&](const Node &N) {
+               return IsSite(N) || N.op == "G_FREEZE";
+             }) == 1;
+    };
+    if (!s.FixChoices && StartsWithPick(old) && StartsWithPick(now)) {
+      const auto &Pick = obj(array(now.mi(0), "operands").front());
+      const auto &Attrs = arr(now.RegisterAttrs.at(num(Pick, "vreg")));
+      auto Type = Attrs[0].getAsString().value_or("");
+      unsigned Width = pointerWidth(Type, str(h, "layout"));
+      s.WidePick = Width ? Width : integerShape(Type, WideScalarLimit).Width;
+      s.FixChoices = s.PairedChoices = s.WidePick != 0;
+    }
     auto HasFreeze = [](const Graph &G) {
       return llvm::any_of(G.nodes,
                           [](const Node &N) { return N.op == "G_FREEZE"; });

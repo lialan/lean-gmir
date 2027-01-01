@@ -52,7 +52,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                             : pointerWidth(Type, str(g.facts, "layout"));
     unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
     auto Shape =
-        PtrWidth ? IntegerShape{Count, PtrWidth} : integerShape(Type, 1024);
+        PtrWidth ? IntegerShape{Count, PtrWidth}
+                 : integerShape(Type, WideScalarLimit);
     require(Shape.Width, "register width");
     Shapes.emplace(num(o, "vreg"), Shape);
     width.emplace(num(o, "vreg"), Shape.Width);
