@@ -1,9 +1,9 @@
 #include "Diagnostic.h"
 #include "IRFacts.h"
-#include "LeanCheck.h"
-#include "LibraryStore.h"
 #include "Licence.h"
+#include "PassRun.h"
 #include "Projection.h"
+#include "ProofRun.h"
 #include "Report.h"
 #include "Workers.h"
 #include "llvm/ADT/APInt.h"
@@ -95,24 +95,8 @@ static O counterexample(const O &Binding, const A &Witness, unsigned Slot) {
            {"output", Slot * (Factor ? Factor : 1)}};
 }
 
-// The reasons of the verdict TIMEOUT. Each one names the limit that ended.
-constexpr StringLiteral LeanLimit =
-    "time limit of a Lean process: increase it with --lean-seconds";
-constexpr StringLiteral BindLimit =
-    "time limit of 180 seconds for the two functions of a rewrite: no option "
-    "changes it";
-constexpr StringLiteral CheckLimit =
-    "time limit of 180 seconds for the check of a rewrite: no option changes "
-    "it";
-
 // A replay without --strict reports its error as one JSON line.
 static bool JSONReplay = false;
-// The reason of a claim without a proof and without a special limit.
-constexpr StringLiteral Undischarged =
-    "kernel did not discharge the complete claim";
-constexpr int IncompleteReplay = 9;
-constexpr int ContradictoryPremises = 10;
-constexpr StringLiteral IncompletePrefix = "replay did not finish: ";
 void stopReplay(StringRef Cause) {
   auto Reason = (IncompletePrefix + Cause).str();
   constexpr StringLiteral Code = "REPLAY_INCOMPLETE";
@@ -217,1227 +201,9 @@ static O bindFunctionPath(const Options &Opt, StringRef Text, bool Reverse) {
 }
 
 namespace {
-V model(const Options &o) {
-  O files;
-  auto add = [&](const fs::path &file) {
-    files[file.lexically_relative(o.root).string()] =
-        sha(readFile(file.native()));
-  };
-  for (const auto *Path :
-       {"lean-toolchain", "lakefile.toml", "lake-manifest.json", "GMIR.lean",
-        "AMDGCN.lean", "region-core/lean/RegionCore.lean",
-        "mir-infra/lean_bridge.py", "tests/Trust.lean"})
-    add(o.root / Path);
-  for (auto dir : {"GMIR", "region-core/lean/RegionCore"})
-    for (auto &e : fs::recursive_directory_iterator(o.root / dir))
-      if (e.path().extension() == ".lean")
-        add(e.path());
-  return O{{"format", "KernelModel/v1"}, {"sources", std::move(files)}};
-}
-V load(fs::path p) {
-  auto s = readFile(p.native());
-  return parse(StringRef(s).rtrim("\n"));
-}
-using Inventory = std::set<fs::path>;
-Inventory expected;
-Inventory inventory(const fs::path &root) {
-  Inventory files;
-  require(!fs::is_symlink(root), "evidence directory is a link");
-  for (auto &e : fs::recursive_directory_iterator(root)) {
-    require(!e.is_symlink() && (e.is_directory() || e.is_regular_file()),
-            "non-regular evidence");
-    require(files.size() < 100000, "evidence size");
-    files.insert(e.path());
-  }
-  return files;
-}
-// A worker writes its own evidence. The parent still checks the complete
-// inventory, including artifacts that were only read during strict replay.
-[[noreturn]] void sendAnswer(const Options &Opt, O Row, O Locals = {}) {
-  A Files;
-  for (const auto &Path : expected)
-    Files.push_back(Path.filename().string());
-  save(Opt.tmp / "answer", bytes(O{{"row", std::move(Row)},
-                                   {"files", std::move(Files)},
-                                   {"locals", std::move(Locals)}}));
-  ::_exit(0);
-}
-
-O readAnswer(const Options &Opt, const WorkerResult &Worker) {
-  auto Reply = parse(readFile((Worker.Dir / "answer").native()), true, 264);
-  for (const auto &File : array(obj(Reply), "files"))
-    expected.insert(Opt.out / File.getAsString()->str());
-  fs::remove_all(Worker.Dir);
-  return std::move(*Reply.getAsObject());
-}
-
-void artifact(const Options &o, const std::string &name, StringRef content) {
-  expected.insert(o.out / name);
-  if (o.replay)
-    require(readFile((o.out / name).native()) == content, "mismatched " + name);
-  else
-    save(o.out / name, content);
-}
-// Tell if a different revision of the tool made the evidence. The digests of
-// its own files are then different, but model.json still agrees with the
-// report. A changed model.json does not agree.
-static bool isOtherRevision(const Options &Opt, StringRef Model) {
-  auto Saved = readFile((Opt.out / "model.json").native());
-  if (Saved == Model)
-    return false;
-  auto Report = load(Opt.out / "report.json");
-  return obj(Report).getString("model") == sha(StringRef(Saved).rtrim("\n"));
-}
-// Compare the fixed target values in the binding of saved evidence with the
-// values of this version.
-static void checkInterfaceTarget(const O &Saved) {
-  const auto *Old = Saved.getObject("interfaceTarget");
-  require(Old, "the evidence does not have the fixed target values of the "
-               "interface: make the evidence again");
-  require(*Old == interfaceTarget(),
-          "the evidence has other fixed target values for the interface: make "
-          "the evidence again");
-}
-// Write the fixed target values of an interface into the binding. The captured
-// facts have the target of the parser, and a claim does not name these values.
-void stateInterfaceTarget(const Options &Opt, const std::string &Name,
-                          O &Binding) {
-  if (Opt.replay) {
-    auto Saved = load(Opt.out / Name);
-    checkInterfaceTarget(obj(Saved));
-  }
-  Binding["interfaceTarget"] = interfaceTarget();
-}
-// The version of the field "accessRows". A tool before this version made a
-// binding without it.
-static void stateAccessFormat(const Options &Opt, const std::string &Name,
-                              O &Binding) {
-  const auto *Sides = Binding.getArray("effects");
-  if (!Sides || llvm::none_of(*Sides, [](const V &Side) {
-        const auto *Program = Side.getAsObject();
-        return Program && Program->get("accessRows");
-      }))
-    return;
-  constexpr StringLiteral Format = "AccessRows/v1";
-  if (Opt.replay) {
-    auto Saved = load(Opt.out / Name);
-    require(obj(Saved).getString("accessFormat") == Format,
-            "the evidence is from another version of gmir, with a different "
-            "form of the memory accesses: make the evidence again");
-  }
-  Binding["accessFormat"] = Format;
-}
-// Lean checked a counterexample, but its text has an unexpected form. The claim
-// stays open, and the other claims of the run keep their verdicts.
-constexpr StringLiteral NoWitness = "the counterexample cannot be shown: ";
-// The reason of an unresolved claim. A checked counterexample stays one with
-// more time, so its reason is first. Then a time limit is the cause if it ended
-// one attempt or more, because a larger limit can change the answer.
-std::string searchReason(const A &Failures, StringRef Otherwise) {
-  std::string Limit;
-  for (const auto &Failure : Failures) {
-    auto Response = obj(Failure).getString("response").value_or("");
-    auto Detail = Response.split(NoWitness).second.split('\n').first;
-    if (!Detail.empty())
-      return (NoWitness + Detail).str();
-    if (obj(Failure).getBoolean("timeout").value_or(false) &&
-        Limit != LeanLimit)
-      Limit = (Response == BindLimit ? BindLimit : LeanLimit).str();
-  }
-  return Limit.empty() ? Otherwise.str() : Limit;
-}
-// Earlier versions gave UNKNOWN if the solver was missing. Such evidence has no
-// answer for the claim, so replay does not accept or reject it.
-static void requireSearch(StringRef Reason) {
-  if (Reason.contains("solver cadical not found at "))
-    stopReplay("the run that made this evidence did not find the solver "
-               "cadical: make the evidence again");
-}
-// A reason that depends on the run of a search and not on the claim.
-static bool isSearchReason(StringRef Reason) {
-  return Reason.consume_front(NoWitness) && !Reason.empty() &&
-         !Reason.contains('\n');
-}
-// A reason of the verdict TIMEOUT for a claim.
-static bool isTimeReason(StringRef Reason) {
-  return Reason == LeanLimit || Reason == BindLimit;
-}
-// The verdict of a claim without a proof and without a counterexample.
-static StringRef openStatus(StringRef Reason) {
-  return isTimeReason(Reason) ? "TIMEOUT" : "UNKNOWN";
-}
-static bool isOpen(StringRef Status) {
-  return Status == "UNKNOWN" || Status == "TIMEOUT";
-}
-// A list that a checked claim printed after this key.
-static std::optional<A> printedList(StringRef Response, StringRef Key) {
-  auto Value = json::parse(Response.split(Key).second.split('\n').first);
-  if (!Value) {
-    llvm::consumeError(Value.takeError());
-    return std::nullopt;
-  }
-  if (auto *List = Value->getAsArray())
-    return std::move(*List);
-  return std::nullopt;
-}
-// The query of a claim uses the module GMIR.Separate. A line of this
-// form before the claim selects what the call does, see `Mode` there.
-constexpr StringLiteral SetMode = "run_cmd GMIR.Separate.";
-static std::pair<StringRef, StringRef> splitImports(StringRef Claim) {
-  auto Rest = Claim;
-  while (Rest.starts_with("import "))
-    Rest = Rest.split('\n').second;
-  return {Claim.drop_back(Rest.size()), Rest};
-}
-static bool hasQuery(StringRef Claim) {
-  return splitImports(Claim).second.contains("GMIR.Separate");
-}
-static std::string insertMode(StringRef Claim, const Twine &Mode) {
-  auto [Imports, Body] = splitImports(Claim);
-  return (Imports + SetMode + Mode + Body).str();
-}
-// A model is the size of its query and the bits of its free variables.
-static bool isModel(StringRef Text) {
-  auto [Size, Bits] = Text.split(' ');
-  return !Size.empty() && llvm::all_of(Size, isDigit) &&
-         Bits.consume_front("0x") && !Bits.empty() &&
-         llvm::all_of(Bits, [](char C) { return isHexDigit(C); });
-}
-// The last model that a search printed. The time limit can cut the last line.
-static std::string lastModel(StringRef Response) {
-  std::string Model;
-  while (Response.contains('\n')) {
-    auto [Line, Rest] = Response.split('\n');
-    if (Line.consume_front("MODEL ") && isModel(Line))
-      Model = Line.str();
-    Response = Rest;
-  }
-  return Model;
-}
-// Put the model of the saved claim into the claim that replay generates. The
-// caller compares the two texts, and the kernel checks the claim again. Replay
-// makes no search, so a query without a model gives an empty claim.
-static std::string restoreModel(std::string Claim, StringRef Saved) {
-  if (!hasQuery(Claim))
-    return Claim;
-  auto Line = splitImports(Saved).second.split('\n').first;
-  if (Line.consume_front(SetMode) && Line.consume_front("record ") &&
-      isModel(Line))
-    return insertMode(Claim, "record " + Line + "\n");
-  return {};
-}
-// The last alternative of a proof evaluates both sides with a large limit. That
-// can take much time, and most often it fails. If the same evaluation fails
-// before a small limit, the large limit does not change the answer. Otherwise
-// these lines in the first attempt leave the goal open and print a mark, so
-// that the search for a counterexample comes before the complete proof. They
-// change a tactic and no statement. They come after the first line below the
-// imports, also in saved evidence.
-constexpr StringLiteral LongStep = "(within 400 rfl)";
-constexpr StringLiteral LongStepMark = "LONG_STEP";
-constexpr StringLiteral DeferLongStep = R"(open Lean Elab Tactic in
-local elab_rules : tactic | `(tactic| within 400 rfl) => do
-  try evalTactic (← `(tactic| within 2 rfl))
-  catch e =>
-    unless (← e.toMessageData.toString) == "the limit of this step" do throw e
-    IO.println "LONG_STEP"
-)";
-// The bridge does not accept a larger claim.
-constexpr size_t ClaimLimit = 262144;
-static bool hasLongStep(StringRef Claim) {
-  return Claim.contains(LongStep) && !hasQuery(Claim) &&
-         splitImports(Claim).second.starts_with("open ") &&
-         Claim.size() + DeferLongStep.size() <= ClaimLimit;
-}
-static std::string deferLongStep(StringRef Claim) {
-  auto [Open, Body] = splitImports(Claim).second.split('\n');
-  auto Start = Claim.drop_back(Body.size());
-  return (Start + DeferLongStep + Body).str();
-}
-// Replay generates the attempt that Lean accepted. The caller compares the two
-// texts.
-static std::string restoreProof(std::string Claim, StringRef Saved) {
-  if (hasLongStep(Claim) &&
-      splitImports(Saved).second.split('\n').second.starts_with(DeferLongStep))
-    return deferLongStep(Claim);
-  return Claim;
-}
-// The attempts for one claim, in this order. LongProof runs only if Proof
-// failed and the long step can change its answer.
-enum class Attempt { Proof, Refutation, Cycle, LongProof, AssumedProof };
-// The values of the field "witnessSearch".
-constexpr StringLiteral LeastWitness = "least";
-constexpr StringLiteral OpenSearch = "not proved least: ";
-constexpr StringLiteral SearchLimits[] = {"time limit", "query limit",
-                                          "conflict limit", "solver failure"};
-static std::string searchState(StringRef Response, bool Timeout) {
-  auto State = Response.rsplit("SEARCH ").second.split('\n').first;
-  if (State == "least")
-    return LeastWitness.str();
-  return (OpenSearch + SearchLimits[State == "queries"     ? 1
-                                    : State == "conflicts" ? 2
-                                    : Timeout              ? 0
-                                                           : 3])
-      .str();
-}
-// Name the limit of the search in a row with a witness. Replay makes no search,
-// so it takes the recorded value and can only check its form.
-static void addSearch(O &Row, StringRef Claim, StringRef Search,
-                      const O *Saved) {
-  if (!Saved) {
-    if (!Search.empty())
-      Row["witnessSearch"] = Search.str();
-    return;
-  }
-  if (!hasQuery(Claim) && !Saved->get("witnessSearch"))
-    return;
-  auto Text = str(*Saved, "witnessSearch");
-  StringRef Limit = Text;
-  require(Limit == LeastWitness || (Limit.consume_front(OpenSearch) &&
-                                    llvm::is_contained(SearchLimits, Limit)),
-          "invalid search state of a witness");
-  Row["witnessSearch"] = Text;
-}
-static O openWitness(const Twine &Why) {
-  return O{{"refutation", true},
-           {"timeout", false},
-           {"response", (NoWitness + Why).str()}};
-}
-// Why the text of a checked counterexample of two functions has an unexpected
-// form, or an empty string.
-static std::string printedProblem(StringRef Response, bool Ends, bool Cycles,
-                                  bool Lane, bool Choices) {
-  auto Witness = printedList(Response, "WITNESS ");
-  if (!Witness || Witness->size() != 2)
-    return "no witness";
-  auto IsPair = [](const V &Value) {
-    const auto *Pair = Value.getAsArray();
-    return Pair && Pair->size() == 2;
-  };
-  auto HasEnd = [](const V &Value) {
-    const auto *End = Value.getAsArray();
-    return End && !End->empty();
-  };
-  if (Ends) {
-    auto Sides = printedList(Response, "ENDS ");
-    if (!Sides || Sides->size() != 2)
-      return "no program ends";
-    if (Cycles) {
-      auto Trace = printedList(Response, "CYCLE ");
-      if (!Trace || Trace->size() != 2)
-        return "no cycle";
-      for (unsigned Side : {0u, 1u}) {
-        if ((*Sides)[Side] != "diverges")
-          continue;
-        const auto *End = (*Trace)[Side].getAsArray();
-        if (!IsPair((*Trace)[Side]) ||
-            (*End)[1].getAsInteger().value_or(0) <= 0)
-          return "invalid period";
-      }
-    }
-  } else if (Lane) {
-    uint64_t Index;
-    if (Response.split("LANE ").second.split('\n').first.getAsInteger(10,
-                                                                      Index))
-      return "no lane";
-  } else if (Choices && (!IsPair((*Witness)[1]) ||
-                         !llvm::all_of(*(*Witness)[1].getAsArray(), HasEnd))) {
-    return "no program ends";
-  }
-  return {};
-}
-struct Session {
-  Options opt;
-  // True if this session needed the library check and has its success.
-  // Function workers start only then, so no worker makes the check or uses the
-  // store, and the three fields below do not change in a worker.
-  bool audited = false;
-  // The real library checks of this command, and the key of each success that
-  // it took from the store.
-  unsigned LibraryRuns = 0;
-  O StoredChecks;
+struct RewriteRun : ProofRun {
+  using ProofRun::ProofRun;
   void (*ReplayError)(StringRef) = nullptr;
-  V identity = nullptr;
-  std::string Function, Manifest;
-  ModuleCache Modules;
-  // The facts of the current pair.
-  IRFacts Facts;
-  void bindModel() {
-    if (identity == V(nullptr))
-      identity = model(opt);
-    auto Model = bytes(identity) + "\n";
-    require(!opt.replay || !isOtherRevision(opt, Model),
-            "the evidence is from another revision of lean-gmir: make the "
-            "evidence again");
-    artifact(opt, "model.json", Model);
-  }
-  Strings bridge = {"python3", "-I", "-S",
-                    (opt.root / "mir-infra/lean_bridge.py").string()};
-  // Why the last Lean process ended before it could decide the claim.
-  std::string Unfinished;
-  KernelResult checkLean(const std::string &Source, std::string &Result,
-                         bool Total, unsigned Seconds) {
-    auto Check = askLean(bridge, opt.tmp, Source, Result, Total, Seconds);
-    Unfinished = std::move(Check.Unfinished);
-    return Check.Result;
-  }
-  // The diagnostic if a program did not start, or if Lean could not load its
-  // library. This is an error of the installation and no answer for a claim.
-  StringRef installationError() const {
-    StringRef Cause = Unfinished;
-    return Cause.starts_with(NoStart)       ? "LEAN_START"
-           : Cause.starts_with(NoSolver)    ? "SOLVER_START"
-           : Cause.starts_with(LostLibrary) ? "LEAN_LIBRARY"
-                                            : "";
-  }
-  void requireInstallation() const {
-    auto Code = installationError();
-    if (Code.empty())
-      return;
-    Diagnostic("proof", Code.str(), opt.source.native()).emit(Unfinished);
-    std::exit(2);
-  }
-  // Look for the solver one time, before the first new claim. A proof does not
-  // need it, but a batch must not lose its answers at a later claim. If Lean
-  // does not start, the claim reports it.
-  void requireSolver() {
-    if (std::exchange(SolverChecked, true))
-      return;
-    auto Args = bridge;
-    Args.push_back("solver");
-    auto Output = opt.tmp / "solver";
-    std::string Error;
-    if (runCommand(Args, Output, {}, 150, {}, Error) != NotStarted)
-      return;
-    auto Text = readFile(Output.native());
-    Unfinished = (NoSolver + StringRef(Text)
-                                 .split("lean-gmir: cannot start ")
-                                 .second.split('\n')
-                                 .first)
-                     .str();
-    requireInstallation();
-  }
-  bool SolverChecked = false;
-  // The claims that Lean accepted for the current rewrite, with its responses.
-  // The key has each input of the run: the model, the kind of check, the limit
-  // and the complete text. Only the replay that this process makes of its own
-  // certificate reads them, see replayOwn. They are in no file, so a process
-  // has only its own answers and those of its parent before the fork. Empty for
-  // the other commands and with --no-cache.
-  using ClaimKey = std::tuple<std::string, bool, unsigned, std::string>;
-  std::optional<std::map<ClaimKey, std::string>> Accepted;
-  bool IsOwnReplay = false;
-  ClaimKey claimKey(const std::string &Source, bool Total,
-                    unsigned Seconds) const {
-    return {sha(bytes(identity)), Total, Seconds, Source};
-  }
-  // Check a new claim.
-  KernelResult kernel(const std::string &Source, std::string &Result,
-                      bool Total, unsigned Seconds) {
-    requireSolver();
-    auto Check = checkLean(Source, Result, Total, Seconds);
-    requireInstallation();
-    if (Accepted && Check == KernelResult::Checked)
-      Accepted->try_emplace(claimKey(Source, Total, Seconds), Result);
-    return Check;
-  }
-  // Tell if the complete proof can succeed after its first attempt failed. An
-  // attempt that did not end has no mark, so its answer is not known.
-  bool needsLongStep(StringRef Response, bool Timeout) const {
-    return Timeout || !Unfinished.empty() || Response.contains(LongStepMark);
-  }
-  // Replace the short attempt in place when its complete proof fails.
-  // Return true if this timeout rules out an assumed proof.
-  bool addFailure(A &Failures, std::optional<unsigned> &Deferred, Attempt Step,
-                  bool Short, KernelResult Result,
-                  const std::string &Response) const {
-    bool Timeout = Result == KernelResult::Timeout;
-    bool Defer = Short && needsLongStep(Response, Timeout);
-    if (Defer)
-      Deferred = Failures.size();
-    bool Negative = Step == Attempt::Refutation || Step == Attempt::Cycle;
-    O Failure{
-        {"refutation", Negative}, {"timeout", Timeout}, {"response", Response}};
-    if (Step == Attempt::LongProof)
-      Failures[*Deferred] = std::move(Failure);
-    else
-      Failures.push_back(std::move(Failure));
-    return Timeout && !Defer;
-  }
-  // Check a recorded claim. Only an answer of Lean can reject the evidence. The
-  // claim was made again from the source and compared with the certificate. If
-  // Lean accepted this text a moment ago, a second run has the same answer.
-  KernelResult replayClaim(const std::string &Claim, std::string &Result,
-                           bool Total, unsigned Seconds) {
-    if (IsOwnReplay && Accepted) {
-      auto It = Accepted->find(claimKey(Claim, Total, Seconds));
-      if (It != Accepted->end()) {
-        Result = It->second;
-        Unfinished.clear();
-        return KernelResult::Checked;
-      }
-    }
-    auto Check = checkLean(Claim, Result, Total, Seconds);
-    if (!Unfinished.empty())
-      stopReplay(Unfinished);
-    return Check;
-  }
-  // Check a claim. If it has a query, one process searches for the model, and
-  // a second one checks the claim with the last model that the first one
-  // printed. So a counterexample stays if the time limit ends the search.
-  // `Claim` then contains the model, and `Search` has the state of the search.
-  KernelResult solve(std::string &Claim, std::string &Result,
-                     std::string &Search, bool Total, unsigned Seconds) {
-    Search.clear();
-    if (!hasQuery(Claim))
-      return kernel(Claim, Result, Total, Seconds);
-    auto Limit = opt.WitnessQueries
-                     ? "(some " + std::to_string(*opt.WitnessQueries) + ")"
-                     : std::string("none");
-    auto Check = kernel(insertMode(Claim, "propose " + Limit + "\n"), Result,
-                        Total, Seconds);
-    auto Model = lastModel(Result);
-    if (Model.empty())
-      return Check;
-    Search = searchState(Result, Check == KernelResult::Timeout);
-    Claim = insertMode(Claim, "record " + Model + "\n");
-    return kernel(Claim, Result, Total, Seconds);
-  }
-  // Solve for one lane, its input and its choice. The claim then checks the
-  // lane against every source choice. A failed query leaves the witness empty.
-  // Record a timeout in `Failures`.
-  A laneWitness(const A &Pairs, A &Failures, std::string &Search) {
-    std::string Response, Query = laneQuery(Pairs);
-    bool Timeout = solve(Query, Response, Search, false, opt.LeanSeconds) ==
-                   KernelResult::Timeout;
-    auto Witness = json::parse(
-        StringRef(Response).split("LANE ").second.split('\n').first);
-    if (Witness && Witness->getAsArray())
-      return std::move(*Witness->getAsArray());
-    llvm::consumeError(Witness.takeError());
-    if (Timeout)
-      Failures.push_back(
-          O{{"refutation", true}, {"timeout", true}, {"response", Response}});
-    return {};
-  }
-  void audit(bool Replay) {
-    if (audited)
-      return;
-    auto Limit = [&](int Status, StringRef Step, unsigned Seconds,
-                     const fs::path &Output) {
-      auto Cause = missingLean(bridge, opt.tmp, Status, readFile(Output.native()));
-      if (!Cause.empty() && Replay)
-        stopReplay(Cause);
-      require(Cause.empty(), Cause);
-      if (Status == 124 && Replay)
-        stopReplay(stepLimit(Step, Seconds));
-      require(Status != 124, stepLimit(Step, Seconds));
-    };
-    bool Parallel = functionJobs() > 1;
-    LibraryStore Store(opt);
-    auto Find = [&](LibraryStore::Kind Kind) {
-      auto Key = Store.find(Kind);
-      if (!Key.empty())
-        StoredChecks[LibraryStore::name(Kind)] = Key;
-      return !Key.empty();
-    };
-    // Make a real check. Without a key, the bridge makes it, and nothing can be
-    // stored. The bridge ends a check at the limit, and the second limit ends
-    // the bridge. Return true if the programs of the key made the check.
-    auto Check = [&](LibraryStore::Kind Kind, StringRef Step,
-                     unsigned Seconds) {
-      auto Name = LibraryStore::name(Kind);
-      auto Output = opt.tmp / ("check-" + Name).str();
-      auto Status = Store.run(Kind, Output, Seconds);
-      bool Keyed = Status.has_value();
-      if (!Keyed) {
-        auto Args = bridge;
-        Args.push_back(Name.str());
-        Status = execute(Args, Output, {}, Seconds + 50);
-      }
-      Limit(*Status, ("the " + Step).str(), Seconds, Output);
-      require(*Status == 0, Step + " failed");
-      return Keyed;
-    };
-    auto Trust = [&] {
-      return Check(LibraryStore::Trust, "model trust check", 120);
-    };
-    // Each process takes the two locks in this order.
-    bool NeedsLibrary = !Find(LibraryStore::Library);
-    bool NeedsTrust = !Find(LibraryStore::Trust);
-    // Both checks read the same library. Report a library failure first
-    // and wait for both checks before letting a proof use the result. The child
-    // has no lock and stores nothing. It only tells how it made the check.
-    auto Dir = opt.tmp / "trust-worker";
-    pid_t Child =
-        NeedsLibrary && NeedsTrust && Parallel ? startWorker(Dir) : -1;
-    if (!Child) {
-      opt.tmp = Dir;
-      if (Trust())
-        save(Dir / "keyed", "");
-      ::_exit(0);
-    }
-    if (NeedsLibrary) {
-      bool Keyed = Check(LibraryStore::Library, "library check", 1800);
-      ++LibraryRuns;
-      // This success does not depend on the trust check.
-      if (Keyed)
-        Store.keep(LibraryStore::Library);
-    }
-    bool TrustKeyed = false;
-    if (Child > 0) {
-      finishWorker("trust worker stopped");
-      TrustKeyed = fs::exists(Dir / "keyed");
-      fs::remove_all(Dir);
-    } else if (NeedsTrust) {
-      TrustKeyed = Trust();
-    }
-    if (TrustKeyed)
-      Store.keep(LibraryStore::Trust);
-    audited = true;
-  }
-  // Add the checks of this command to its output.
-  void addChecks(O &Output) const {
-    Output["libraryChecks"] = LibraryRuns;
-    if (!StoredChecks.empty())
-      Output["storedChecks"] = O(StoredChecks);
-  }
-  // Add the checks to a report of the evidence. A replay makes its own checks,
-  // so it keeps the entry of the run that made the evidence. The entry is not a
-  // reason to accept something, but it must have a form that a run can write.
-  void recordChecks(O &Report, const Options &Opt) const {
-    if (!Opt.replay)
-      return addChecks(Report);
-    Report["libraryChecks"] = unsigned(audited);
-    auto Saved = parse(readFile((Opt.out / "report.json").native()), true, 264);
-    if (!obj(Saved).get("storedChecks"))
-      return;
-    const auto &Stored = object(obj(Saved), "storedChecks");
-    require(audited && !Stored.empty() &&
-                llvm::all_of(Stored,
-                             [](const auto &Item) {
-                               StringRef Name = Item.first;
-                               auto Key = Item.second.getAsString();
-                               return (Name == "library" || Name == "trust") &&
-                                      Key && Key->size() == 64 &&
-                                      llvm::all_of(*Key, isHexDigit);
-                             }),
-            "invalid stored library check");
-    Report["libraryChecks"] = unsigned(!Stored.get("library"));
-    Report["storedChecks"] = O(Stored);
-  }
-  V SavedReport = nullptr;
-  const O &savedEntry(const O &Binding, bool Reverse, bool Local) {
-    if (SavedReport == V(nullptr))
-      SavedReport = load(opt.out / "report.json");
-    const auto &Runs = array(obj(SavedReport), "runs");
-    require(Runs.size() == 1, "expected one replay run");
-    const auto &Functions = object(obj(Runs[0]), "functions");
-    const auto *Entry = &object(Functions, Function);
-    if (Reverse) {
-      Entry = &object(*Entry, "reverse");
-    } else if (Local && Binding.get("region")) {
-      unsigned Index = num(Binding, "region");
-      const auto &Regions = array(*Entry, "regions");
-      // Projection can omit regions without a DAG, leaving gaps in the IDs.
-      auto It =
-          llvm::lower_bound(Regions, Index, [](const V &Region, unsigned ID) {
-            return num(obj(Region), "id") < ID;
-          });
-      require(It != Regions.end() && num(obj(*It), "id") == Index,
-              "missing replay region");
-      Entry = &obj(*It);
-    } else if (Local) {
-      Entry = &object(*Entry, "valueSlice");
-    }
-    return *Entry;
-  }
-  static std::string rangedNames(const O &Binding) {
-    std::string Names;
-    for (const auto &Name : array(Binding, "ranged"))
-      Names += (" " + *Name.getAsString()).str();
-    return Names;
-  }
-  // The search for a counterexample gave this error.
-  static bool searchError(const A &Failures, StringRef Error) {
-    return llvm::any_of(Failures, [&](const V &Failure) {
-      return obj(Failure).getBoolean("refutation").value_or(false) &&
-             obj(Failure)
-                 .getString("response")
-                 .value_or("")
-                 .contains(("error: " + Error).str());
-    });
-  }
-  // The sign of a zero result with nsz is in the reason only if the search
-  // ended without an entry or at its own limit. A replay has no search, so it
-  // accepts each of these reasons.
-  static std::string signReason(const O &Binding, bool Limit) {
-    std::string Reason =
-        Limit ? "no proof, and the search stopped at a limit and found no "
-                "counterexample that is independent of the sign of a zero "
-                "result with nsz:"
-              : "no proof, and the search found no counterexample that is "
-                "independent of the sign of a zero result with nsz:";
-    for (const auto &Name : freeResultSigns(Binding))
-      Reason += (" " + *Name.getAsString()).str();
-    return Reason;
-  }
-  // The object that the counterexample states: its first address and the
-  // address after its end.
-  static O witnessObject(const O &Binding, StringRef Response) {
-    auto Bounds =
-        json::parse(Response.split("OBJECT ").second.split('\n').first);
-    require(bool(Bounds) && arr(*Bounds).size() == 2, "object of the witness");
-    unsigned Root = num(object(Binding, "object"), "root");
-    const auto &Entries = array(Binding, "entry");
-    auto Entry = llvm::find_if(
-        Entries, [&](const V &E) { return integer(arr(E)[1]) == Root; });
-    require(Entry != Entries.end(), "object without a pointer");
-    return O{{"pointer", arr(*Entry)[0]},
-             {"start", arr(*Bounds)[0]},
-             {"end", arr(*Bounds)[1]}};
-  }
-  static bool isOpenReason(StringRef Reason, StringRef Otherwise,
-                           const O &Binding) {
-    return Reason == Otherwise ||
-           (Otherwise == Undischarged && !freeResultSigns(Binding).empty() &&
-            (Reason == signReason(Binding, false) ||
-             Reason == signReason(Binding, true)));
-  }
-  static std::string undischarged(const O &Binding) {
-    if (Binding.get("ranged"))
-      return "no proof that includes a range proof for the operands, and no "
-             "counterexample with operands in the range:" +
-             rangedNames(Binding);
-    if (const auto *Free = Binding.getArray("freeOrder")) {
-      std::string Reason = "no proof for one order of the steps, and no "
-                           "counterexample because the order is free:";
-      for (const auto &Name : *Free)
-        Reason += (" " + *Name.getAsString()).str();
-      return Reason;
-    }
-    if (const auto *Atomics = Binding.getObject("atomics"))
-      if (const auto *Open = Atomics->getArray("open")) {
-        std::string Reason = "no proof, and no counterexample because the "
-                             "value that an atomic operation writes is not "
-                             "known:";
-        for (const auto &Name : *Open)
-          Reason += (" " + *Name.getAsString()).str();
-        return Reason;
-      }
-    if (Binding.get("openRanges"))
-      return "no proof, and no counterexample because equal ranges have two "
-             "rules: G_MEMCPY_INLINE";
-    if (isLicensed(Binding))
-      if (auto Reason = licenceReason(Binding); !Reason.empty())
-        return Reason;
-    if (hasOpenParts(Binding))
-      return "no proof, and no counterexample because the search has no rule "
-             "for a split access with undefined high bits: G_ANYEXT, or a load "
-             "that is smaller than its result";
-    const auto *Object = Binding.getObject("object");
-    bool Flagged = Object && !arr(array(*Object, "inbounds")[1]).empty();
-    std::string NoProof = "no proof";
-    if (Flagged)
-      NoProof += " that the old side always accesses the bytes up to the "
-                 "address of a new G_PTR_ADD with inbounds";
-    // The query has no answer for a larger object.
-    if (uint64_t Needs = Object ? integer(array(*Object, "needs")[0]) : 0;
-        Needs >= ObjectLimit)
-      return (NoProof +
-              ", and no counterexample because the search accepts only objects "
-              "with less than " +
-              Twine(ObjectLimit) +
-              " bytes, and the flags with inbounds and the old accesses need " +
-              Twine(Needs) + " bytes")
-          .str();
-    if (readsBlocks(Binding) && readsMoreBytes(Binding))
-      return "no proof, and no counterexample in which the new side can read "
-             "the aligned block of a load: AMDGPU can read more bytes than the "
-             "old side reads";
-    if (Flagged)
-      return NoProof + ", and no counterexample in which each flag of the new "
-                       "side holds";
-    if (!hiddenSpaces(Binding).empty())
-      return "no proof, and no counterexample because the final private memory "
-             "of a kernel or a shader is not an observation";
-    if (!Binding.get("opaque"))
-      return Undischarged.str();
-    std::string Reason = "no proof, and no counterexample because the value of "
-                         "an operation is not known:";
-    for (const auto &Name : array(Binding, "opaque"))
-      Reason += (" " + *Name.getAsString()).str();
-    return Reason;
-  }
-  // A region has its own inputs and results. A fact of the function does not
-  // apply to them.
-  static bool isRegion(const O &Binding, bool Local) {
-    return Local && Binding.get("region");
-  }
-  std::string openReason(const O &Binding, bool Reverse, bool Local) const {
-    if (!Facts.Machine.empty())
-      return "no proof and no counterexample, because the two sides do not "
-             "have the same machine: " +
-             llvm::join(Facts.Machine, ", ");
-    if (isRegion(Binding, Local))
-      return undischarged(Binding);
-    if (auto Uses = Binding.getString("undefinedUses"))
-      return undefinedReason(*Uses);
-    if (opt.Total && Binding.get("ranged"))
-      return "no proof of the total conclusion, which has no range proof for "
-             "the operands, and no counterexample with operands in the range:" +
-             rangedNames(Binding);
-    if (auto Gap = Facts.proofGap(Reverse); !Gap.empty())
-      return Gap;
-    if (auto Gap = Facts.refutationGap(Binding, opt.Total, Reverse);
-        !Gap.empty())
-      return "no proof, and no counterexample because the tool does not use a "
-             "fact of the LLVM IR: " +
-             Gap;
-    if (const auto *Stated = Facts.statedFacts(Binding, opt.Total, Reverse))
-      return "no proof, and no counterexample in which the old side keeps a "
-             "fact of the LLVM IR: " +
-             llvm::join(Stated->Names, ", ");
-    // Without a place for the premise about null, the fact is open. For
-    // example, the claim reads a register of 128 bits.
-    if (Facts.hasPointers() &&
-        !(Binding.get("notNull") && statesResultFacts(Binding)))
-      return "no proof, and no counterexample because the tool does not use a "
-             "fact of the LLVM IR: " +
-             Facts.pointerNames();
-    if (Facts.hasPointers())
-      return "no proof, and no counterexample with only pointers that are not "
-             "null: " +
-             Facts.pointerNames();
-    return undischarged(Binding);
-  }
-  // The proof can use a rewrite that a flag of the old side permits. Then the
-  // answer names each such flag, and it is not PROVED.
-  static bool recordLicence(O &Row, const O &Binding) {
-    auto Flags = licenceFlags(Binding);
-    if (Flags.empty())
-      return false;
-    Row["licence"] = O{{"flags", std::move(Flags)}};
-    return true;
-  }
-  // An unsuccessful search has no theorem to recheck. Keep its diagnostic
-  // only for the same unresolved obligation. All other fields, including
-  // the binding, are regenerated and compared with the complete report.
-  std::string unresolvedReason(const O &Binding, bool Reverse, bool Local) {
-    const auto *Entry = &savedEntry(Binding, Reverse, Local);
-    StringRef Key = Entry->get("forwardStatus") ? "forwardStatus" : "status";
-    auto Status = Entry->getString(Key).value_or("");
-    require(isOpen(Status) && !Entry->get("claim"), "missing recorded claim");
-    auto Reason = str(*Entry, "reason");
-    requireSearch(Reason);
-    require(Status == openStatus(Reason) && Reason != BindLimit &&
-                (Status == "TIMEOUT" || isSearchReason(Reason) ||
-                 isOpenReason(Reason, openReason(Binding, Reverse, Local),
-                              Binding)),
-            "invalid unresolved proof diagnostic");
-    return Reason;
-  }
-  // If the readings of an undefined value differ, a proof and a counterexample
-  // have different program pairs (bindGMIR).
-  std::string prove(const O &Binding, O &Row, unsigned I, bool Reverse = false,
-                    bool Local = false) {
-    auto Conclusions = Binding.getString("conclusions");
-    if (!Conclusions || Local)
-      return proveOne(Binding, Row, I, Reverse, Local, std::nullopt, Binding,
-                      {});
-    bool Open =
-        opt.replay && !fs::exists(opt.out / ((Reverse ? "reverse-" : "claim-") +
-                                             std::to_string(I) + ".lean"));
-    Row["undefinedUses"] = O{{"value", field(Binding, "undefinedUses")},
-                             {"equalFunctions", *Conclusions == "equal"}};
-    const auto *Refutation = Binding.getObject("refutation");
-    if (Open || !Refutation)
-      return proveOne(Binding, Row, I, Reverse, Local,
-                      *Conclusions == "refutation", Binding, {});
-    A Failures;
-    auto Status = proveOne(Binding, Row, I, Reverse, Local, false, Binding, {},
-                           &Failures);
-    if (!Status.empty())
-      return Status;
-    return proveOne(*Refutation, Row, I, Reverse, Local, true, Binding,
-                    std::move(Failures));
-  }
-  // \p Only selects the proof (false) or the counterexample (true). \p Whole
-  // has the reason of an open claim. With \p Rest, an open claim has no answer
-  // yet, and the function returns the attempts in it.
-  std::string proveOne(const O &binding, O &row, unsigned i, bool reverse,
-                       bool local, std::optional<bool> Only, const O &Whole,
-                       A Failures, A *Rest = nullptr) {
-    auto name = std::string(local     ? "local-"
-                            : reverse ? "reverse-"
-                                      : "claim-") +
-                std::to_string(i);
-    if (local && binding.get("region"))
-      name += "-" + std::to_string(num(binding, "region"));
-    name += ".lean";
-    Diagnostic Proof("proof", "LEAN_BRIDGE",
-                     (opt.replay ? opt.out : opt.source).native());
-    Proof.Fields["function"] = Function;
-    Proof.Fields["pair"] = i;
-    Proof.Fields["claim"] = name;
-    bool recorded = opt.replay && fs::exists(opt.out / name);
-    auto expected =
-        recorded ? readFile((opt.out / name).native()) : std::string();
-    bool Specialized = binding.getString("frexp") == "source-specialization";
-    if (reverse && binding.get("sourceNumberChoices")) {
-      require(!recorded, "cannot replay a specialized target minnum");
-      row["reason"] = "unconstrained target minnum results";
-      return "UNKNOWN";
-    }
-    if (const auto *Free = binding.getArray("freeOrder"); Free && reverse) {
-      require(!recorded, "cannot replay a selected order of the new side");
-      row["reason"] =
-          "unconstrained order of " + Free->front().getAsString()->str();
-      return "UNKNOWN";
-    }
-    // The reverse direction has G_MEMCPY_INLINE on the new side. No single rule
-    // for equal ranges is safe there.
-    if (binding.get("openRanges") && reverse) {
-      require(!recorded, "cannot replay a selected rule of the new side");
-      row["reason"] = "unconstrained equal ranges of G_MEMCPY_INLINE";
-      return "UNKNOWN";
-    }
-    if (Specialized && reverse) {
-      require(!recorded, "cannot replay a specialized target frexp");
-      row["reason"] = "unconstrained target frexp results";
-      return "UNKNOWN";
-    }
-    auto *Dag = binding.getObject("dag");
-    bool Store = Dag && Dag->getString("model") == "storeInterleave";
-    bool Registers = Dag && Dag->getString("model") == "registerBytes";
-    bool Branch = binding.getString("kind") == "Branch";
-    bool CFG = binding.getArray("blocks");
-    bool Total = opt.Total && !local;
-    // The composition budget does not apply to independent value claims.
-    unsigned Seconds =
-        local ? std::max(Options::DefaultLeanSeconds, opt.LeanSeconds)
-              : opt.LeanSeconds;
-    bool TimedOut = false;
-    bool Opaque = opaquePrograms(binding);
-    if (Total) {
-      row["conclusion"] = "total_on_admissible_inputs";
-      A Inputs;
-      for (auto [Width, Index] : entryRegisters(binding))
-        Inputs.push_back(A{Width, Index});
-      row["admissible"] = O{{"definedOn", std::move(Inputs)}};
-    }
-    if (opt.replay && !recorded) {
-      Proof.Fields["code"] = "LEAN_REPLAY_REJECTED";
-      auto Reason = unresolvedReason(Whole, reverse, local);
-      row["reason"] = Reason;
-      return openStatus(Reason).str();
-    }
-    // Each refutation passes these conditions.
-    auto CanRefute = [&] {
-      if (!isRegion(binding, local) &&
-          !Facts.refutationGap(binding, Total, reverse).empty())
-        return false;
-      // A counterexample to one permitted source choice cannot exclude
-      // the other non-finite results.
-      if (Branch || Specialized ||
-          (Dag && Dag->getString("model") == "neonTransfer"))
-        return false;
-      // The value of an operation without a given meaning is not known. So a
-      // difference that depends on it is not a counterexample.
-      if (Opaque)
-        return false;
-      // The same is true for one selected order of a reduction.
-      if (binding.get("freeOrder") || binding.get("openRanges"))
-        return false;
-      const auto *Atomics = binding.getObject("atomics");
-      return !Atomics || !Atomics->get("open");
-    };
-    // Try the claim for each entry state first. If it has no proof and no
-    // counterexample with defined live-ins, assume the entry contract.
-    std::optional<O> Restricted;
-    if (!Total && !local)
-      Restricted = assumeEntryPolicy(binding);
-    std::optional<unsigned> Deferred;
-    for (auto Step : {Attempt::Proof, Attempt::Refutation, Attempt::Cycle,
-                      Attempt::LongProof, Attempt::AssumedProof}) {
-      bool Cycles = Step == Attempt::Cycle, Long = Step == Attempt::LongProof;
-      bool Assumed = Step == Attempt::AssumedProof;
-      bool Negative = Step == Attempt::Refutation || Cycles;
-      if ((Cycles && (!CFG || Restricted)) || (Long && !Deferred) ||
-          (Assumed && (!Restricted || TimedOut)))
-        continue;
-      if (Only && *Only != Negative)
-        continue;
-      // A proof or a counterexample is about one machine.
-      if (!Facts.Machine.empty())
-        break;
-      if (Negative
-              ? !CanRefute()
-              : !isRegion(binding, local) && !Facts.proofGap(reverse).empty())
-        continue;
-      // The certificate for the end of the old side has no fact about a range.
-      if (Total && !Negative && binding.get("ranged"))
-        continue;
-      const auto *Stated = Negative && !isRegion(binding, local)
-                               ? Facts.statedFacts(binding, Total, reverse)
-                               : nullptr;
-      // The statement about ranges has no place for a fact of a result.
-      if (Stated && binding.get("ranged"))
-        continue;
-      // A fact about the inputs, which programRefutation can state too.
-      bool Pointers =
-          Negative && binding.get("notNull") && statesResultFacts(binding);
-      bool ConcreteWitness =
-          Negative && (isFPChoiceProgram(binding) || binding.get("conditions"));
-      const A *Inputs = nullptr, *Choices = nullptr;
-      if (recorded && ConcreteWitness) {
-        const auto &Witness =
-            array(savedEntry(binding, reverse, local), "witness");
-        require(Witness.size() == 2, "invalid concrete witness");
-        Inputs = &arr(Witness[0]);
-        Choices = savedEntry(binding, reverse, local).getArray("choices");
-      }
-      V TargetChoices = nullptr;
-      A Assigned;
-      // The rule of an interface also states the conditions of a division.
-      bool TrapSearch =
-          binding.getObject("reverseDag") && !binding.getObject("interface");
-      auto Claim = binding.get("selected") && !Registers
-                       ? selectedSource(binding, Negative, Inputs)
-                   : binding.getArray("effects")
-                       ? effectSource(binding, Negative, Inputs, Choices)
-                   : Negative && !binding.get("ranged") &&
-                           (Total || CFG || binding.getObject("slice") ||
-                            TrapSearch || Stated || Pointers)
-                       ? programRefutation(binding, Cycles, Total, Stated)
-                   : CFG || Branch
-                       ? controlSource(binding)
-                       : leanSource(Assumed ? *Restricted : binding, Negative);
-      if (Total && !Claim.empty())
-        Claim += totalClaim(binding, Negative, Cycles);
-      if (Opaque && !Claim.empty())
-        Claim += opaqueClaim(binding);
-      if (recorded)
-        Claim = Negative ? restoreModel(std::move(Claim), expected)
-                         : restoreProof(std::move(Claim), expected);
-      if (Claim.empty() || (recorded && Claim != expected))
-        continue;
-      // Only a counterexample can state a premise about the inputs, and without
-      // it an access through a null pointer has no result. If the statement has
-      // no place for the premise, the claim is no counterexample.
-      bool NotNull = StringRef(Claim)
-                         .split("\ntheorem programVerified : ")
-                         .second.split(" :=")
-                         .first.contains("GMIR.EntryContract.HoldsNotNull ");
-      require(Negative || !NotNull, "a proof with a premise about pointers");
-      if (Negative && !isRegion(binding, local) && Facts.hasPointers() &&
-          !NotNull)
-        continue;
-      bool Short = Step == Attempt::Proof && !recorded && hasLongStep(Claim) &&
-                   CanRefute();
-      if (Short)
-        Claim = deferLongStep(Claim);
-      // The kernel must check a counterexample against the same observations.
-      if (Negative && !hiddenSpaces(binding).empty() &&
-          !StringRef(Claim).contains(", hidden := ["))
-        continue;
-      std::string response, Search;
-      auto Result = recorded ? replayClaim(Claim, response, Total, Seconds)
-                             : solve(Claim, response, Search, Total, Seconds);
-      if (Result != KernelResult::Checked) {
-        TimedOut |=
-            addFailure(Failures, Deferred, Step, Short, Result, response);
-        continue;
-      }
-      if (ConcreteWitness && !recorded) {
-        // Save a concrete theorem so strict replay checks the assignment
-        // without repeating the search or depending on its order.
-        Assigned = printedList(response, "WITNESS ").value_or(A{});
-        Inputs = Assigned.size() == 2 ? Assigned[0].getAsArray() : nullptr;
-        std::string Problem = Inputs ? "" : "no input values";
-        if (Inputs && isFPChoiceProgram(binding)) {
-          TargetChoices = printedList(response, "CHOICES ").value_or(A{});
-          Choices = TargetChoices.getAsArray();
-          Problem = floatingAssignmentProblem(binding, *Inputs, *Choices);
-        } else if (Inputs &&
-                   (Inputs->size() != array(binding, "entry").size() ||
-                    !llvm::all_of(*Inputs, [](const V &Value) {
-                      return Value.getAsUINT64().has_value();
-                    }))) {
-          Problem = "invalid register values";
-        }
-        if (!Problem.empty()) {
-          Failures.push_back(openWitness(Problem));
-          continue;
-        }
-        Claim = binding.get("conditions")
-                    ? selectedSource(binding, true, Inputs)
-                    : effectSource(binding, true, Inputs, Choices);
-        auto Second = kernel(Claim, response, Total, Seconds);
-        if (Second != KernelResult::Checked) {
-          TimedOut |= Second == KernelResult::Timeout;
-          Failures.push_back(O{{"refutation", true},
-                               {"timeout", Second == KernelResult::Timeout},
-                               {"response", response}});
-          continue;
-        }
-        if (!StringRef(response).contains("WITNESS " + bytes(A(Assigned)) +
-                                          "\n")) {
-          Failures.push_back(openWitness("the second check differs"));
-          continue;
-        }
-      }
-      bool PrintsEnds = Total || CFG || Stated || Pointers ||
-                        binding.getObject("slice") || TrapSearch ||
-                        findsUndefinedEnd(binding);
-      if (Negative && !Store && !Registers) {
-        auto Problem =
-            printedProblem(response, PrintsEnds, Cycles, binding.get("insert"),
-                           binding.getString("profile") == "amdgpu-fp-cfg/v1" ||
-                               isFPChoiceProgram(binding));
-        if (!Problem.empty()) {
-          Failures.push_back(openWitness(Problem));
-          continue;
-        }
-      }
-      if (Negative && Facts.ResultBits && !isRegion(binding, local)) {
-        auto Printed = printedList(response, "WITNESS ").value_or(A{});
-        auto Ends = printedList(response, "ENDS ").value_or(A{});
-        bool SameEnd = Ends.size() != 2 || Ends[0] == Ends[1];
-        const auto *Outputs =
-            Printed.size() == 2 ? Printed[1].getAsArray() : nullptr;
-        // The kernel checked the difference for each choice of the old side.
-        bool EachChoice = StringRef(Claim).contains(
-            ("ChoiceProgram.separateBelow " + Twine(*Facts.ResultBits) + " (")
-                .str());
-        if (!EachChoice && SameEnd &&
-            (!Outputs || !Facts.hasLowDifference(*Outputs))) {
-          Failures.push_back(openWitness("the results can be equal in the " +
-                                         Twine(*Facts.ResultBits) +
-                                         " bits of the IR result type"));
-          continue;
-        }
-      }
-      Proof.Fields["code"] = "LEAN_AUDIT";
-      audit(recorded);
-      Proof.Fields["code"] =
-          opt.replay ? "LEAN_REPLAY_REJECTED" : "LEAN_RESULT";
-      artifact(opt, name, Claim);
-      row["claim"] = name;
-      row["digest"] = sha(Claim);
-      if (local) {
-        row["scope"] = "ValueSlice";
-        row["theorem"] =
-            binding.getArray("effects") ? "programVerified" : "verified";
-      } else {
-        row["scope"] = "Function";
-        row["theorem"] = Total                ? "totalVerified"
-                         : Store || Registers ? "verified"
-                         : Opaque             ? "opaqueVerified"
-                                              : "programVerified";
-        row["basis"] = Negative ? "function-refutation" : "function-theorem";
-        // A claim without the contract holds for each entry state.
-        if (!Total && StringRef(Claim).contains("GMIR.EntryContract.Holds"))
-          row["entryPolicy"] = EntryPolicy;
-        // The statement also has a premise about the pointers.
-        if (NotNull)
-          row["inputPremises"] = O{{"notNull", field(binding, "notNull")}};
-        if (!Total)
-          row["conclusion"] =
-              Negative ? "counterexample" : "behavioral_refinement";
-      }
-      if (Negative && (Store || Registers)) {
-        row["witness"] = Store ? V(storeWitness(*Dag)) : field(*Dag, "witness");
-        row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
-      } else if (Negative) {
-        auto value =
-            StringRef(response).split("WITNESS ").second.split('\n').first;
-        auto w = json::parse(value);
-        require(bool(w) && arr(*w).size() == 2, "witness feedback");
-        row["witness"] = std::move(*w);
-        if (binding.get("object")) {
-          auto *Premises = row.getObject("inputPremises");
-          if (!Premises) {
-            row["inputPremises"] = O{};
-            Premises = row.getObject("inputPremises");
-          }
-          (*Premises)["objects"] = A{witnessObject(binding, response)};
-        }
-        addSearch(row, Claim, Search,
-                  recorded ? &savedEntry(binding, reverse, local) : nullptr);
-        // The choices of the new side let replay skip the query.
-        if (Choices)
-          row["choices"] = A(*Choices);
-        if (PrintsEnds) {
-          auto Ends = json::parse(
-              StringRef(response).split("ENDS ").second.split('\n').first);
-          require(bool(Ends) && arr(*Ends).size() == 2,
-                  "missing program endings");
-          row["ends"] = O{{"old", arr(*Ends)[0]}, {"new", arr(*Ends)[1]}};
-          if (Cycles) {
-            auto Trace = json::parse(
-                StringRef(response).split("CYCLE ").second.split('\n').first);
-            require(bool(Trace) && arr(*Trace).size() == 2, "missing cycle");
-            O Cyclic;
-            for (unsigned Side = 0; Side < 2; ++Side) {
-              const auto &End = arr(arr(*Trace)[Side]);
-              if (arr(*Ends)[Side] == "diverges") {
-                require(End.size() == 2 && integer(End[1]), "invalid period");
-                Cyclic[Side ? "new" : "old"] =
-                    O{{"lead", End[0]}, {"period", End[1]}};
-              }
-            }
-            row["cycles"] = std::move(Cyclic);
-          }
-        } else if (binding.get("insert")) {
-          uint64_t Lane;
-          require(!StringRef(response)
-                       .split("LANE ")
-                       .second.split('\n')
-                       .first.getAsInteger(10, Lane),
-                  "missing scalable insert witness");
-          // The V extension requires at least two 64-bit blocks.
-          row["vscale"] = 2;
-          row["lane"] = Lane;
-          row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
-        } else if (binding.getString("profile") == "amdgpu-fp-cfg/v1" ||
-                   isFPChoiceProgram(binding)) {
-          const auto &Ends = arr(array(row, "witness")[1]);
-          row["ends"] = O{{"old", arr(Ends[0])[0]}, {"new", arr(Ends[1])[0]}};
-        } else if (binding.getObject("memory") || binding.get("selected")) {
-          row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
-        }
-      }
-      if (Negative)
-        return "REFUTED";
-      if (!recordLicence(row, binding))
-        return "PROVED";
-      row["conclusion"] = "licensed_refinement";
-      return "LICENSED";
-    }
-    if (Rest) {
-      *Rest = std::move(Failures);
-      return {};
-    }
-    auto Open = openReason(Whole, reverse, local);
-    if (Open == Undischarged && !freeResultSigns(Whole).empty()) {
-      bool Limit = searchError(Failures, "conflicts") ||
-                   searchError(Failures, "paths") ||
-                   searchError(Failures, "circuit size");
-      if (Limit || searchError(Failures, "no separating entry"))
-        Open = signReason(Whole, Limit);
-    }
-    auto Reason = searchReason(Failures, Open);
-    auto Status = openStatus(Reason).str();
-    Proof.Fields["attempts"] = std::move(Failures);
-    Proof.Fields["code"] = recorded              ? "LEAN_REPLAY_REJECTED"
-                           : Status == "TIMEOUT" ? "LEAN_TIMEOUT"
-                                                 : "LEAN_UNDISCHARGED";
-    require(!recorded, "claim rejected");
-    Proof.emit(Reason);
-    row["reason"] = Reason;
-    return Status;
-  }
   O rewriteDirection(StringRef Text, bool Reverse, const V &Saved,
                      V &Certificate, bool Explain) {
     bool Replay = Saved != V(nullptr);
@@ -1469,9 +235,9 @@ struct Session {
       Stated.emplace(field(Dag, "guard"), array(Dag, "inputs"));
     if (!Replay)
       Context.Fields["code"] = "LEAN_BRIDGE";
-    if (identity == V(nullptr))
-      identity = model(opt);
-    const auto &Model = identity;
+    if (State.identity == V(nullptr))
+      State.identity = model(opt);
+    const auto &Model = State.identity;
     if (Replay)
       require(field(obj(Saved), "binding") == V(O(Binding)) &&
                   str(obj(Saved), "rewriteHash") == sha(Text) &&
@@ -1970,12 +736,12 @@ struct Session {
         }
       }
     }
-    if (identity == V(nullptr))
-      identity = model(opt);
+    if (State.identity == V(nullptr))
+      State.identity = model(opt);
     if (Replay)
       require(field(obj(Saved), "binding") == V(O(Form)) &&
                   str(obj(Saved), "rewriteHash") == sha(Text) &&
-                  field(obj(Saved), "model") == identity,
+                  field(obj(Saved), "model") == State.identity,
               "rewrite binding, source or model mismatch");
     bool Effects = Binding.getArray("effects");
     bool FP = isFPChoiceProgram(Binding);
@@ -2068,7 +834,7 @@ struct Session {
         }
       }
       audit(Replay);
-      require(identity == model(opt), "model changed during rewrite");
+      require(State.identity == model(opt), "model changed during rewrite");
       for (StringRef Key : {"reason", "failures", "explain", "licence"})
         Row.erase(Key);
       Row["status"] = Negative                      ? "REFUTED"
@@ -2080,14 +846,10 @@ struct Session {
         reportWitness(Row, Form, Witness, Response);
         addSearch(Row, Claim, Search, Result);
       }
-      V Evidence = O{{"format", "NativeRewrite/v1"},
-                     {"path", "function"},
-                     {"rewrite", Text.str()},
-                     {"rewriteHash", sha(Text)},
-                     {"binding", O(Form)},
-                     {"claim", Claim},
-                     {"model", identity},
-                     {"result", O(Row)}};
+      V Evidence = O{{"format", "NativeRewrite/v1"}, {"path", "function"},
+                     {"rewrite", Text.str()},        {"rewriteHash", sha(Text)},
+                     {"binding", O(Form)},           {"claim", Claim},
+                     {"model", State.identity},      {"result", O(Row)}};
       if (Replay) {
         require(Saved == Evidence, "rewrite certificate mismatch");
         Row["replay"] = "ACCEPTED";
@@ -2130,143 +892,8 @@ struct Session {
   // names, and makes no new search.
   enum class Paths { Rewrite, Function, Fallback };
 
-  // The answers for the facts of earlier claims, and the claims about facts
-  // that the kernel checked in this process.
-  std::map<std::string, O> PremiseAnswers;
-  std::set<std::string> PremiseClaims;
-  static constexpr StringLiteral NoPremiseCheck =
-      "the tool has no check for these facts";
   // The facts and the input widths of the last rewrite that had a binding.
   std::optional<std::pair<V, A>> Stated;
-
-  // The evidence of an undecided check has no proof. Make the check again, so
-  // that a change of the evidence cannot hide a contradiction. A limit gives no
-  // answer here, and it does not reject the evidence.
-  void recheckPremises(const V &Guard, const A &Widths, const A &Lines,
-                       const O &Saved) {
-    auto Again = checkPremises(Guard, Widths, Lines, nullptr, true);
-    auto Status = str(Again, "status");
-    require(Status != "contradictory",
-            "the facts contradict each other, but the evidence says undecided");
-    require((Saved.getString("reason") == NoPremiseCheck) ==
-                (Again.getString("reason") == NoPremiseCheck),
-            "invalid reason of an undecided premise check");
-    const auto *Core = Again.get("core");
-    if (Core || Status == "satisfiable")
-      require((Core ? *Core : V(nullptr)) ==
-                  (Saved.get("core") ? *Saved.get("core") : V(nullptr)),
-              "the evidence names other facts that contradict each other");
-  }
-
-  // Check that the facts of a claim can be true together. The status is
-  // "satisfiable" or "contradictory" after a check in the kernel, else
-  // "undecided". This changes no verdict. Replay makes a query only for an
-  // undecided check. A row without a certificate has no claim, because the
-  // answer is sufficient to make the claim again.
-  O checkPremises(const V &Guard, const A &Widths, const A &Lines,
-                  const O *Saved, bool Replay = false) {
-    auto RequireInstallation = [&] {
-      if (Replay && !installationError().empty())
-        stopReplay(Unfinished);
-      requireInstallation();
-    };
-    auto Facts = guardFacts(Guard);
-    // Name each line one time, also if it gives facts for many lanes.
-    auto Name = [&](O &Answer, const A &Core) {
-      A Names;
-      for (const auto &Index : Core) {
-        auto I = Index.getAsUINT64().value_or(Facts.size());
-        require(I < Facts.size(), "invalid position of a premise");
-        V Text = Lines.size() == Facts.size() ? Lines[I] : V(bytes(Facts[I]));
-        if (!llvm::is_contained(Names, Text))
-          Names.push_back(std::move(Text));
-      }
-      Answer["facts"] = std::move(Names);
-    };
-    auto Decide = [&](bool Possible, const A &Values) {
-      O Answer{{"status", Possible ? "satisfiable" : "contradictory"},
-               {Possible ? "values" : "core", A(Values)},
-               {"claim", premiseClaim(Guard, Widths, Possible, Values)}};
-      if (!Possible) {
-        Answer["reason"] = "no input with defined values satisfies these "
-                           "facts: the result says nothing about such an input";
-        Name(Answer, Values);
-      }
-      return Answer;
-    };
-    std::string Response;
-    if (Saved) {
-      auto Status = str(*Saved, "status");
-      if (Status == "undecided") {
-        O Answer{{"status", Status}, {"reason", field(*Saved, "reason")}};
-        auto Reason = str(*Saved, "reason");
-        require(!Reason.empty() && !StringRef(Reason).contains('\n'),
-                "invalid reason of an undecided premise check");
-        if (const auto *Core = Saved->getArray("core")) {
-          Answer["core"] = A(*Core);
-          Name(Answer, *Core);
-        }
-        recheckPremises(Guard, Widths, Lines, *Saved);
-        return Answer;
-      }
-      bool Possible = Status == "satisfiable";
-      require(Possible || Status == "contradictory",
-              "invalid status of the premises");
-      auto Answer =
-          Decide(Possible, array(*Saved, Possible ? "values" : "core"));
-      auto Claim = str(Answer, "claim");
-      require(!Saved->get("claim") || str(*Saved, "claim") == Claim,
-              "premise claim mismatch");
-      if (PremiseClaims.insert(Claim).second)
-        require(replayClaim(Claim, Response, false, opt.LeanSeconds) ==
-                    KernelResult::Checked,
-                "premise claim rejected");
-      return Answer;
-    }
-    auto Query = premiseQuery(Guard, Widths);
-    if (Query.empty())
-      return O{{"status", "undecided"}, {"reason", NoPremiseCheck}};
-    // The answer names the lines, and two files can have equal facts on other
-    // lines.
-    auto [It, Fresh] = PremiseAnswers.try_emplace(Query + bytes(A(Lines)));
-    auto &Answer = It->second;
-    if (!Fresh)
-      return Answer;
-    // The check gets a small part of the time of the claim.
-    unsigned Seconds = std::max(10u, opt.LeanSeconds / 6);
-    auto Open = [&](StringRef Reason) {
-      Answer["status"] = "undecided";
-      Answer["reason"] = Unfinished.empty()
-                             ? Reason.str()
-                             : "the check did not finish in its limit of " +
-                                   std::to_string(Seconds) +
-                                   " seconds, or Lean stopped";
-      Answer.erase("claim");
-      return Answer;
-    };
-    checkLean(Query, Response, false, Seconds);
-    RequireInstallation();
-    auto Values = printedList(Response, "VALUES ");
-    auto Core = printedList(Response, "CORE ");
-    if (!Values && !Core)
-      return Open("the solver gave no answer");
-    Answer = Decide(Values.has_value(), Values ? *Values : *Core);
-    auto Claim = str(Answer, "claim");
-    auto Check = checkLean(Claim, Response, false, Seconds);
-    RequireInstallation();
-    if (Check != KernelResult::Checked) {
-      Answer.erase("values");
-      return Open(Values ? "Lean did not accept the input of the solver"
-                         : "the solver found no input with defined values that "
-                           "satisfies these facts, but Lean has no proof");
-    }
-    PremiseClaims.insert(Claim);
-    return Answer;
-  }
-  // The counterexample of a refuted claim satisfies the facts.
-  static O refutedPremises() {
-    return O{{"status", "satisfiable"}, {"basis", "counterexample"}};
-  }
 
   // Decide a rewrite, and check its facts if the answer has evidence.
   O rewriteGoal(StringRef Text, bool Equiv, const V &Saved, V &Certificate,
@@ -2566,35 +1193,6 @@ struct Session {
     return {"NOT_FINISHED", Cause.str(), {}};
   }
 
-  // A replay that rejected a certificate or did not finish changes the exit
-  // code of the command, but not the verdict. A counterexample keeps its code.
-  static int replayStatus(int Code, const V &Summary) {
-    const auto *States = obj(Summary).getObject("replay");
-    if (!States)
-      return Code;
-    if (States->get("REJECTED"))
-      return 2;
-    return Code == 1 || Code == 2 || Code == 4 ? Code : IncompleteReplay;
-  }
-
-  // A proof from facts that contradict each other keeps its verdict, but
-  // --strict-ci must not accept it. An error and a counterexample keep their
-  // codes. export-lean has its own codes and no such option.
-  static int reportStatus(const Options &Opt, int Code, const V &Summary) {
-    const auto *Facts = obj(Summary).getObject("premises");
-    auto Count = Facts ? Facts->getInteger("contradictory").value_or(0) : 0;
-    if (Count && Opt.strict && Opt.command != "export-lean") {
-      Diagnostic("premises", "CONTRADICTORY_PREMISES",
-                 (Opt.out.empty() ? Opt.source : Opt.out).native())
-          .emit(("results with facts that contradict each other: " +
-                 Twine(Count) + ", see the field premises")
-                    .str());
-      if (Code != 1 && Code != 2 && Code != 4)
-        Code = ContradictoryPremises;
-    }
-    return replayStatus(Code, Summary);
-  }
-
   // The rewrite path decides first, and the function path is the fallback. If
   // the rewrite path rejected the file, `Rejected` has its answer.
   O proveRewrite(StringRef Text, bool Equiv, bool Explain, const fs::path &Path,
@@ -2703,20 +1301,20 @@ struct Session {
   O translationGoal(StringRef Text, StringRef Stem) {
     auto File = (Stem + ".mir").str();
     auto Path = opt.out / (Stem + ".gmir").str();
-    artifact(opt, File, Text);
+    Files.artifact(opt, File, Text);
     if (opt.replay && fs::exists(Path)) {
       // A time limit left no claim, so there is nothing to check again.
       auto Open = parse(readFile(Path.native()), true, 264);
       for (StringRef Limit : {LeanLimit, CheckLimit})
         if (O Row{{"status", "TIMEOUT"}, {"reason", Limit}};
             Open == V(O(Row))) {
-          expected.insert(Path);
+          Files.expected.insert(Path);
           return Row;
         }
     }
     if (auto Error = checkRewrite(opt, opt.out / File); !Error.empty()) {
       if (str(Error, "status") == "TIMEOUT") {
-        artifact(opt, (Stem + ".gmir").str(), bytes(O(Error)) + "\n");
+        Files.artifact(opt, (Stem + ".gmir").str(), bytes(O(Error)) + "\n");
         return Error;
       }
       require(Error.getString("status") != "TOOL_ERROR", str(Error, "reason"));
@@ -2732,7 +1330,7 @@ struct Session {
       // Two open directions have no certificate.
       if (Evidence == V(nullptr) && str(First, "status") == "TIMEOUT") {
         O Open{{"status", "TIMEOUT"}, {"reason", LeanLimit}};
-        artifact(opt, Cert, bytes(O(Open)) + "\n");
+        Files.artifact(opt, Cert, bytes(O(Open)) + "\n");
         return Open;
       }
       save(Path, bytes(Evidence) + "\n");
@@ -2740,7 +1338,7 @@ struct Session {
     // Reconstruct both directions even on the producing run. An unchecked
     // direction stays open and has no replay claim. If this replay does not
     // finish, the row keeps the first answer, and one more file has the state.
-    expected.insert(Path);
+    Files.expected.insert(Path);
     auto Saved = parse(readFile(Path.native()), true, 264);
     if (Saved == V(nullptr))
       return O{{"status", "UNKNOWN"}, {"reason", "no checked evidence"}};
@@ -2750,7 +1348,7 @@ struct Session {
       V Rebuilt(nullptr);
       Row = rewriteGoal(Text, true, Saved, Rebuilt, false);
       if (fs::exists(opt.out / State)) {
-        expected.insert(opt.out / State);
+        Files.expected.insert(opt.out / State);
         auto Recorded = load(opt.out / State);
         require(obj(Recorded).size() == 2 &&
                     str(obj(Recorded), "replay") != "ACCEPTED",
@@ -2769,7 +1367,7 @@ struct Session {
         Row = checkedPart(std::move(First), obj(Saved));
         for (const auto &KV : Recorded)
           Row[KV.first] = KV.second;
-        artifact(opt, State, bytes(V(std::move(Recorded))) + "\n");
+        Files.artifact(opt, State, bytes(V(std::move(Recorded))) + "\n");
       }
     }
     Row["certificate"] = Cert;
@@ -2791,12 +1389,6 @@ struct Session {
         Row["scope"] = "ValueSlice";
     }
     return Row;
-  }
-
-  // Count the states of the replays in the rows of a translation check.
-  static void countReplays(V &Summary, const O &Rows) {
-    for (const auto &KV : Rows)
-      Verdict::countReplay(Summary, obj(KV.second));
   }
 
   void checkTranslation(StringRef IR, StringRef Dump, O &Report, O &Counts) {
@@ -2827,12 +1419,12 @@ struct Session {
         readFile((opt.replay ? opt.out / "source.ll" : opt.source).native());
     auto Dump =
         readFile((opt.replay ? opt.out / "target.mir" : opt.other).native());
-    artifact(opt, "source.ll", IR);
-    artifact(opt, "target.mir", Dump);
+    Files.artifact(opt, "source.ll", IR);
+    Files.artifact(opt, "target.mir", Dump);
     O Request{{"format", "NativeTranslationRequest/v1"},
               {"source", O{{"sha256", sha(IR)}}},
               {"target", O{{"sha256", sha(Dump)}}}};
-    artifact(opt, "request.json", bytes(O(Request)) + "\n");
+    Files.artifact(opt, "request.json", bytes(O(Request)) + "\n");
     O Counts;
     checkTranslation(IR, Dump, Request, Counts);
     Verdict Summary;
@@ -2842,14 +1434,15 @@ struct Session {
     auto Totals = Summary.summary();
     countReplays(Totals, object(Request, "functions"));
     Request["summary"] = Totals;
-    recordChecks(Request, opt);
-    artifact(opt, "report.json", bytes(O(Request)) + "\n");
-    require(inventory(opt.out) == expected, "unexpected evidence entries");
-    if (audited)
-      require(identity == model(opt), "model changed during proof");
+    State.recordChecks(Request, opt);
+    Files.artifact(opt, "report.json", bytes(O(Request)) + "\n");
+    require(inventory(opt.out) == Files.expected,
+            "unexpected evidence entries");
+    if (State.audited)
+      require(State.identity == model(opt), "model changed during proof");
     if (opt.replay) {
       O Answer{{"status", "ACCEPTED"}, {"summary", std::move(Totals)}};
-      addChecks(Answer);
+      State.addChecks(Answer);
       outs() << V(std::move(Answer)) << '\n';
       return 0;
     }
@@ -2953,7 +1546,7 @@ struct Session {
     bool Open = true;
     if (Saved.get("certificate")) {
       auto Path = opt.out / Cert;
-      expected.insert(Path);
+      Files.expected.insert(Path);
       Proof = parse(readFile(Path.native()), true, 264);
       require(Proof.getAsObject(), "missing rewrite proof");
       Open =
@@ -3058,12 +1651,12 @@ struct Session {
     Verdict Summary;
     unsigned Invalid = 0, Errors = 0;
     std::map<std::string, O> Cache;
-    A Files;
+    A FileList;
     unsigned Jobs = opt.sources.size() > 1 ? functionJobs() : 1;
     unsigned Running = 0;
     auto Collect = [&] {
       auto Worker = finishWorker("rewrite worker stopped");
-      auto Reply = readAnswer(opt, Worker);
+      auto Reply = Files.readAnswer(opt, Worker);
       Cache.at(Worker.Name) = std::move(*Reply.getObject("row"));
     };
     for (auto [I, File] : llvm::enumerate(opt.sources)) {
@@ -3074,14 +1667,14 @@ struct Session {
         require(Hash.size() == 64 && llvm::all_of(Hash, isHexDigit),
                 "invalid rewrite digest");
         auto Path = opt.out / (Hash + ".mir");
-        expected.insert(Path);
+        Files.expected.insert(Path);
         Text = readFile(Path.native());
         require(sha(Text) == Hash, "rewrite digest mismatch");
       } else {
         Text = readFile(File);
       }
       auto Stem = sha(Text);
-      Files.push_back(O{{"file", File}, {"sha256", Stem}});
+      FileList.push_back(O{{"file", File}, {"sha256", Stem}});
       auto [It, Fresh] = Cache.try_emplace(Stem);
       if (!Fresh) {
         require(readFile((opt.out / (Stem + ".mir")).native()) == Text,
@@ -3097,7 +1690,7 @@ struct Session {
       // fork at most once per rewrite, including the one that ran the
       // audit. The parent fills its cache entry when it collects the row.
       auto Dispatch = [&, Index = I] {
-        if (!audited || Jobs == 1 || InWorker ||
+        if (!State.audited || Jobs == 1 || InWorker ||
             (Index + 1 == opt.sources.size() && !Running))
           return false;
         waitForSlot(Running, Jobs, Collect);
@@ -3113,7 +1706,7 @@ struct Session {
           Jobs = 1;
         } else {
           opt.tmp = Dir;
-          expected.clear();
+          Files.expected.clear();
           InWorker = true;
         }
         return false;
@@ -3126,13 +1719,13 @@ struct Session {
                               obj(array(obj(Saved), "results")[I]), Dispatch)
               : verifyRewrite(Text, Stem, Equiv, Explain, Dispatch);
       if (InWorker)
-        sendAnswer(opt, std::move(It->second));
+        Files.sendAnswer(opt, std::move(It->second));
     }
     while (hasWorkers())
       Collect();
 
     for (auto [I, File] : llvm::enumerate(opt.sources)) {
-      auto Stem = str(obj(Files[I]), "sha256");
+      auto Stem = str(obj(FileList[I]), "sha256");
       O Row(Cache.at(Stem));
       if (Explain && Row.get("reason") && !Row.get("explain"))
         Row["explain"] = A{O{{"stage", "decode"},
@@ -3163,17 +1756,17 @@ struct Session {
     O Report{{"status", Status},
              {"results", std::move(Rows)},
              {"summary", std::move(Totals)}};
-    recordChecks(Report, opt);
+    State.recordChecks(Report, opt);
     auto Data = bytes(O(Report)) + "\n";
     O Index{{"format", "NativeRewriteRequest/v1"},
-            {"files", std::move(Files)},
+            {"files", std::move(FileList)},
             {"equiv", Equiv},
             {"explain", Explain},
             {"reportHash", sha(Data)}};
-    artifact(opt, "report.json", Data);
-    artifact(opt, "request.json", bytes(O(Index)) + "\n");
+    Files.artifact(opt, "report.json", Data);
+    Files.artifact(opt, "request.json", bytes(O(Index)) + "\n");
     if (Request)
-      return finish(opt, V(std::move(Report)));
+      return State.finish(opt, V(std::move(Report)), Files);
     Report["output"] = opt.out.string();
     int Code = Errors                                  ? 1
                : Invalid                               ? 2
@@ -3272,9 +1865,9 @@ struct Session {
           bindRewrite(opt, Text);
         if (Evidence != V(nullptr)) {
           // The standard output is a Lean file.
-          if (!StoredChecks.empty())
+          if (!State.StoredChecks.empty())
             errs() << "gmir: used stored successes of the library check: "
-                   << V(O(StoredChecks)) << '\n';
+                   << V(O(State.StoredChecks)) << '\n';
           outs() << str(obj(Evidence), "claim");
           return 0;
         }
@@ -3307,827 +1900,18 @@ struct Session {
         opt, opt.strict || (!Replay && Unsupported) ? Summary.status() : 0,
         Totals);
     Row["summary"] = std::move(Totals);
-    if (!StoredChecks.empty())
-      Row["storedChecks"] = O(StoredChecks);
+    if (!State.StoredChecks.empty())
+      Row["storedChecks"] = O(State.StoredChecks);
     outs() << V(std::move(Row)) << '\n';
     return Code;
   }
-  // The lines of an interface apply to each function of the pair, so all the
-  // functions have the same answer and one file with its proof.
-  void interfacePremises(O &Row, StringRef Status, const O &Interface,
-                         const A &Lines) {
-    const auto &Guard = field(Interface, "guard");
-    if (arr(Guard)[0] == "true")
-      return;
-    auto Reverse = Row.getObject("reverse");
-    auto Is = [&](StringRef Verdict) {
-      return Status == Verdict || Row.getString("forwardStatus") == Verdict ||
-             (Reverse && Reverse->getString("status") == Verdict);
-    };
-    if (Is("REFUTED")) {
-      Row["premises"] = refutedPremises();
-      return;
-    }
-    if (!Is("PROVED") && !Is("LICENSED") && !isOpen(Status))
-      return;
-    constexpr StringLiteral File = "premises.lean";
-    O Saved;
-    if (opt.replay) {
-      if (SavedReport == V(nullptr))
-        SavedReport = load(opt.out / "report.json");
-      const auto &Runs = array(obj(SavedReport), "runs");
-      require(Runs.size() == 1, "expected one replay run");
-      Saved = object(object(object(obj(Runs[0]), "functions"), Function),
-                     "premises");
-      if (str(Saved, "status") != "undecided")
-        Saved["claim"] = readFile((opt.out / File.str()).native());
-    }
-    auto Premises = checkPremises(Guard, array(Interface, "widths"), Lines,
-                                  opt.replay ? &Saved : nullptr);
-    if (auto Claim = Premises.getString("claim")) {
-      if (opt.replay || !fs::exists(opt.out / File.str()))
-        artifact(opt, File.str(), *Claim);
-      Premises.erase("claim");
-    }
-    Row["premises"] = std::move(Premises);
-  }
-  V runOne() {
-    SavedReport = nullptr;
-    auto &o = opt;
-    Diagnostic Job(o.replay ? "replay" : "request",
-                   o.replay ? "REPLAY_FAILED" : "INVALID_REQUEST",
-                   (o.replay ? o.out : o.source).native());
-    V req = o.replay ? load(o.out / "request.json") : request(o);
-    bool Partial = o.PR && o.BaseLLC.empty() &&
-                   (o.command == "expectation" || o.command == "diff");
-    bool Retry = Partial && o.replay && fs::exists(o.out / "unsupported.json");
-    if (o.replay && (o.PR || !o.BaseLLC.empty())) {
-      require(req == request(o), "comparison child request mismatch");
-      const auto *Input = flag(obj(req), "file") ? "input.mir" : "input.ll";
-      require(Retry || readFile((o.out / Input).native()) ==
-                           readFile(o.source.native()),
-              "PR input differs from fresh extraction");
-      if (!Retry && !o.other.empty())
-        require(readFile((o.out / "right.mir").native()) ==
-                    readFile(o.other.native()),
-                "PR output differs from fresh compilation");
-    }
-    if (!o.PR && str(obj(req), "mode") == "expectation")
-      require(o.command == "expectation" && o.run == str(obj(req), "run"),
-              "unexpected MIR expectation");
-    artifact(o, "request.json", bytes(req) + "\n");
-    Job.Fields["pass"] = str(obj(req), "pass");
-    Job.Fields["run"] = str(obj(req), "run");
-    const auto &Build = o.Offline.Build;
-    bool Logged = !o.Offline.LogHash.empty();
-    if (!Build.empty()) {
-      artifact(o, "capture.json", Manifest);
-      if (Logged) {
-        auto Path = (o.replay ? o.out : o.source) / (Build + ".log");
-        require(!fs::is_symlink(Path), "offline log is a link");
-        o.Offline.Log = readFile(Path.native());
-        require(!o.Offline.Log.empty() &&
-                    sha(o.Offline.Log) == o.Offline.LogHash,
-                "offline log digest");
-        artifact(o, Build + ".log", o.Offline.Log);
-      }
-    }
-    // A failed import must not leave half of a pair in the evidence. On
-    // replay, reproduce the same rejection from freshly reconstructed inputs.
-    Options Capture = o;
-    bool Stage = Partial && (!o.replay || Retry);
-    if (Stage) {
-      Capture.replay = false;
-      Capture.out = o.tmp / "endpoints";
-      require(fs::create_directory(Capture.out), "capture staging directory");
-    }
-    O Failure;
-    auto r = capture(Capture, obj(req), Failure);
-    if (!Failure.empty()) {
-      require(Stage, "previously accepted PR capture failed");
-      Failure["status"] = "UNSUPPORTED";
-      Failure["functions"] = O{};
-      artifact(o, "unsupported.json", bytes(O(Failure)) + "\n");
-      return O{{"runs", A{std::move(Failure)}},
-               {"counts", O{{"UNSUPPORTED", 1}}}};
-    }
-    require(!Retry, "previously unsupported PR capture succeeded");
-    if (Stage)
-      for (const auto *Name :
-           {"input.mir", "right.mir", "input.run", "right.run"})
-        fs::copy_file(Capture.out / Name, o.out / Name);
-    if (obj(req).get("leanSeconds"))
-      o.LeanSeconds = std::min(o.LeanSeconds, num(obj(req), "leanSeconds"));
-    bool FileDiff = obj(req).getBoolean("fileDiff").value_or(false);
-    bool FromIR = FileDiff && !flag(obj(req), "file");
-    bool diff = FileDiff || str(obj(req), "mode") != "pass";
-    if (FileDiff) {
-      expected.insert(o.out / "delta.json");
-      expected.insert(o.out / "input.mir");
-    }
-    expected.insert(o.out /
-                    (flag(obj(req), "file") ? "input.mir" : "input.ll"));
-    expected.insert(o.out / "input.run");
-    expected.insert(o.out / "machine.json");
-    if (diff) {
-      expected.insert(o.out / "right.mir");
-      expected.insert(o.out / "right.run");
-    }
-    o.diffOnly = flag(obj(req), "diffOnly");
-    o.Total = obj(req).getBoolean("total").value_or(false);
-    auto report = o.out / "machine.json";
-    Strings args = {(o.bin / "mir").string(), diff ? "compare" : "analyze",
-                    (o.out / "input.run").string()};
-    if (diff)
-      args.push_back((o.out / "right.run").string());
-    if (!o.replay) {
-      Job.Fields["stage"] = "analysis";
-      Job.Fields["code"] = "MIR_ANALYSIS";
-      require(!execute(args, report), "native analysis");
-    }
-    args[0] = (o.bin / "mir-check").string();
-    args[1] = diff ? "check-compare" : "check";
-    args.push_back(report.string());
-    Job.Fields["stage"] = "check";
-    Job.Fields["code"] = "STRUCTURAL_CHECK";
-    require(!execute(args, o.tmp / "check"), "structural audit");
-    Job.Fields["stage"] = o.replay ? "replay" : "evidence";
-    Job.Fields["code"] = o.replay ? "REPLAY_FAILED" : "EVIDENCE_FAILED";
-    auto doc = load(report);
-    auto &pairs = array(obj(doc), "pairs");
-    require(pairs.size() == r.pairs.size(), "request cardinality");
-    O functions, run, counts;
-    std::string Comparison = "base.after_refines_base.before";
-    if (!Build.empty()) {
-      Comparison = Build + ".after_refines_" + Build + ".before";
-      run["comparison"] = Comparison;
-      run["build"] = Build;
-    }
-    bool Pipeline = StringRef(o.Stop).starts_with("-run-pass=") ||
-                    StringRef(o.Stop).starts_with("-passes=");
-    std::set<std::string> FailedISel;
-    if (!o.Comparison.empty()) {
-      Comparison = o.Comparison;
-      run["comparison"] = Comparison;
-      run["run"] = o.run;
-      run["stop"] = o.Stop;
-      for (unsigned I = 0; I < 2; ++I) {
-        StringRef Stop = I ? o.Stop : o.SourceStop;
-        A Names;
-        for (const auto &Pair : r.pairs) {
-          Names.push_back(str(Pair.identity, "fn"));
-          const V *Side = I ? &Pair.now : &Pair.old;
-          auto Properties = str(object(obj(*Side), "facts"), "properties");
-          StringRef Props = Properties;
-          require(!Props.contains("FailsVerification"),
-                  "failed GlobalISel compilation");
-          // With fallback enabled a dump can mix successful functions with
-          // failed attempts. Never bind either side of a failed pair.
-          if (Props.contains("FailedISel")) {
-            require(Partial, "failed GlobalISel compilation");
-            FailedISel.insert(str(Pair.identity, "fn"));
-            continue;
-          }
-          if (Pipeline)
-            continue;
-          require(!Props.starts_with("Selected") &&
-                      !Props.contains(", Selected") &&
-                      !Props.contains("NoVRegs"),
-                  "failed GlobalISel compilation");
-          bool Banked =
-              Stop == "-stop-before=amdgpu-reg-bank-legalize" ||
-              (Stop.starts_with("-stop-after=") && Stop.contains("bank-"));
-          bool Legalized = Stop != "-stop-before=legalizer" &&
-                           Stop != "-stop-after=ir-translator";
-          require(Props.contains("Legalized") == Legalized &&
-                      Props.contains("RegBankSelected") == Banked,
-                  "compiler output stage mismatch");
-        }
-        if (Stop.starts_with("-stop-after="))
-          require(Names == o.Completed[I], "incomplete compiler pass trace");
-      }
-    }
-    if (str(obj(req), "mode") == "expectation") {
-      Comparison = "expected_mir_refines_input";
-      run["comparison"] = Comparison;
-      run["run"] = str(obj(req), "run");
-      run["fileCheck"] = "passed";
-    }
-    if (FileDiff) {
-      O Delta{{"sha256", sha(readFile((o.out / "delta.json").native()))},
-              {"byteExact", true}};
-      if (FromIR) {
-        Delta["inputSHA256"] = sha(readFile((o.out / "input.ll").native()));
-        Delta["pass"] = str(obj(req), "pass");
-      }
-      run["fileDiff"] = std::move(Delta);
-    }
-    bool needsModel = false;
-    A unchanged;
-
-    // Reuse a local theorem only on exact canonical statement equality.
-    // No cache entry discharges a whole-program or interface obligation.
-    std::map<std::string, O> localClaims;
-    std::set<std::string> seen;
-    bool RepeatedFunction = false;
-    O InterfaceSpec;
-    A InterfaceLines;
-    if (auto Text = obj(req).getString("interface")) {
-      InterfaceSpec = parseInterface(o, *Text);
-      if (auto *Lines = InterfaceSpec.getArray("lines"))
-        InterfaceLines = std::move(*Lines);
-      InterfaceSpec.erase("lines");
-    }
-    // Workers inherit the completed library audit and the local theorems
-    // available at dispatch. Collect diagnostics and evidence in input order.
-    // The functions of an interface with facts share one premise check and the
-    // file premises.lean. See interfacePremises. Two workers would both write
-    // the file, and their checks could have different answers.
-    const auto *Premises = InterfaceSpec.getArray("facts");
-    unsigned Jobs =
-        o.diffOnly || (Premises && !Premises->empty()) ? 1 : functionJobs();
-    auto Record = [&](const std::string &Name, O Row) {
-      auto Status = str(Row, "status");
-      functions[Name] = std::move(Row);
-      counts[Status] = counts.getInteger(Status).value_or(0) + 1;
-    };
-    auto Collect = [&] {
-      auto Worker = finishWorker("function worker stopped");
-      auto Reply = readAnswer(o, Worker);
-      for (const auto &Entry : object(Reply, "locals"))
-        localClaims.emplace(Entry.first.str(), obj(Entry.second));
-      Record(Worker.Name, std::move(*Reply.getObject("row")));
-    };
-    unsigned Running = 0;
-    auto Drain = [&] {
-      while (hasWorkers())
-        Collect();
-      Running = 0;
-    };
-    for (unsigned i = 0; i < pairs.size(); i++) {
-      auto &p = r.pairs[i];
-      // An interface replaces the layout, so read the one of the file first.
-      auto Refused = refusedLayout(p);
-      auto InterfaceGap = InterfaceSpec.empty()
-                              ? std::string()
-                              : bindInterface(p, InterfaceSpec);
-      auto fn = str(p.identity, "fn");
-      if (!seen.insert(fn).second) {
-        RepeatedFunction = true;
-        fn += "@" + str(p.identity, "id") + "#" +
-              std::to_string(num(p.identity, "occurrence"));
-        require(seen.insert(fn).second, "duplicate identity");
-      }
-      auto &analysis = object(obj(pairs[i]), "analysis");
-      Function = fn;
-      Facts =
-          readIRFacts(p, !InterfaceSpec.empty(), Modules, o.Offline.Commands);
-      O Location;
-      auto Profile = obj(req).getString("semanticProfile").value_or("auto");
-      bool Failed = FailedISel.count(str(p.identity, "fn"));
-      if (Refused.empty())
-        Refused = refusedFeatures(p);
-      if (Refused.empty())
-        Refused = refusedConvention(p, Modules);
-      V binding = Failed ? V(O{{"kind", "UNSUPPORTED"},
-                               {"reason", "failed GlobalISel compilation"}})
-                  : !Refused.empty()
-                      ? V(O{{"kind", "UNSUPPORTED"}, {"reason", Refused}})
-                  : !InterfaceGap.empty()
-                      ? V(O{{"kind", "UNSUPPORTED"}, {"reason", InterfaceGap}})
-                      : bindGMIR(p, analysis, Location, Profile, FileDiff);
-      auto LimitObservations = [&](O &Binding, bool Hide) {
-        for (auto *Program : {&Binding, Binding.getObject("refutation")})
-          if (Program) {
-            if (Hide)
-              Facts.hidePrivateMemory(*Program);
-            Facts.limitChoices(*Program);
-            Facts.statePointers(*Program);
-          }
-      };
-      LimitObservations(*binding.getAsObject(), /*Hide=*/true);
-      auto kind = str(obj(binding), "kind");
-      auto BindingFile = "binding-" + std::to_string(i) + ".json";
-      if (!InterfaceSpec.empty())
-        stateInterfaceTarget(o, BindingFile, *binding.getAsObject());
-      stateAccessFormat(o, BindingFile, *binding.getAsObject());
-      artifact(o, BindingFile, bytes(binding) + "\n");
-      if (kind == "UNSUPPORTED" || kind == "UNKNOWN") {
-        Drain();
-        bool Right = Location.getString("side") == "new";
-        auto File = o.source;
-        if (FileDiff || str(obj(req), "mode") == "expectation")
-          File = o.out / (Right ? "right.mir" : "input.mir");
-        else if (o.replay)
-          File = o.out / (diff && Right            ? "right.mir"
-                          : flag(obj(req), "file") ? "input.mir"
-                                                   : "input.ll");
-        else if (str(obj(req), "mode") == "offline")
-          File /= Build + (Right ? ".after.mir" : ".before.mir");
-        else if (diff && Right)
-          File = o.other;
-        bool Structural = Location.getArray("gaps");
-        Diagnostic Gap(Structural          ? "analysis"
-                       : kind == "UNKNOWN" ? "proof"
-                                           : "semantics",
-                       Structural          ? "SSA_COVERAGE"
-                       : kind == "UNKNOWN" ? "PROOF_LIMIT"
-                                           : "UNSUPPORTED_BINDING",
-                       File.native());
-        for (auto &Entry : Location)
-          Gap.Fields[Entry.first] = std::move(Entry.second);
-        Gap.Fields["function"] = fn;
-        Gap.Fields["pair"] = i;
-        Gap.Fields["pass"] = str(obj(req), "pass");
-        Gap.Fields["run"] = str(obj(req), "run");
-        Gap.Fields["binding"] = kind;
-        Gap.emit(str(obj(binding), "reason"));
-      }
-      if (kind == "NO_GMIR_CHANGE") {
-        unchanged.push_back(fn);
-        continue;
-      }
-      bool InWorker = false;
-      if (Jobs > 1 && audited && needsModel && kind != "UNKNOWN" &&
-          kind != "UNSUPPORTED") {
-        // A slow first function must not leave a slot idle. Keep completed
-        // workers in input order until their diagnostics and claims are due.
-        waitForSlot(Running, Jobs, Collect);
-        // A repeated statement must use the first local theorem and its
-        // original claim path, including during strict replay.
-        std::set<std::string> Statements;
-        if (const auto *Regions = obj(binding).getArray("regions"))
-          for (const auto &Region : *Regions)
-            if (const auto *Dag = obj(Region).get("dag")) {
-              auto Statement = bytes(*Dag);
-              if (!localClaims.count(Statement))
-                Statements.insert(std::move(Statement));
-            }
-        if (hasPendingStatement(Statements))
-          Drain();
-
-        auto Dir = o.tmp / ("pair-" + std::to_string(i));
-        pid_t Child = startWorker(Dir, fn, std::move(Statements));
-        if (Child > 0) {
-          ++Running;
-          continue;
-        }
-        if (Child < 0) {
-          Drain();
-          Jobs = 1;
-        } else {
-          expected.clear();
-          InWorker = true;
-          o.tmp = Dir;
-        }
-      }
-      O NewClaims;
-      O row{{"pairCheck", diff && !Logged ? "not-run" : "pass"},
-            {"captureSource", Pipeline ? "llvm-pipeline"
-                              : FromIR || !o.Comparison.empty() ? "llvm-stops"
-                              : Logged ? "paired-replay"
-                              : diff   ? "supplied"
-                                       : "native"},
-            {"comparison", Comparison},
-            {"direction", "new_refines_old"},
-            {"index", i},
-            {"binding", sha(bytes(binding))}};
-      row["structural"] = O{{"regions", array(analysis, "regions").size()},
-                            {"ports", array(analysis, "ports").size()},
-                            {"gaps", A(array(analysis, "gaps"))}};
-      if (Profile != "auto")
-        row["requestedProfile"] = Profile.str();
-      // The facts that the claims do not use, for each side.
-      if (Facts.any())
-        row["irFacts"] = O{{"old", Facts.names(0)}, {"new", Facts.names(1)}};
-      if (!Facts.Machine.empty())
-        row["machineFacts"] = A(Facts.Machine);
-      if (const auto *Fields = InterfaceSpec.getArray("facts"))
-        row["interface"] = O{{"inputs", field(InterfaceSpec, "inputs")},
-                             {"facts", A(*Fields)},
-                             {"results", field(InterfaceSpec, "results")}};
-      std::string status = kind;
-      auto RecordReverse = [&](O Reverse, const std::string &ReverseStatus) {
-        Reverse["status"] = ReverseStatus;
-        row["forwardStatus"] = status;
-        row["reverse"] = std::move(Reverse);
-        row["direction"] = "both";
-        row["comparison"] = "equivalence";
-        if (ReverseStatus == "REFUTED" || status == "REFUTED")
-          status = "REFUTED";
-        else if (ReverseStatus == "TIMEOUT" || status == "TIMEOUT")
-          status = "TIMEOUT";
-        else if (ReverseStatus == "UNKNOWN" || status == "UNKNOWN")
-          status = "UNKNOWN";
-        else if (ReverseStatus == "LICENSED")
-          status = "LICENSED";
-        row["conclusion"] = o.Total              ? "total_on_admissible_inputs"
-                            : status == "PROVED" ? "behavioral_equivalence"
-                            : status == "LICENSED" ? "licensed_equivalence"
-                            : status == "REFUTED"  ? "counterexample"
-                                                   : "unresolved";
-        row["basis"] = status == "REFUTED" ? "function-refutation"
-                       : isOpen(status)    ? "incomplete"
-                                           : "two-function-theorems";
-      };
-      if (o.diffOnly && !Failed)
-        status = "GMIR_CHANGE";
-      else if (o.Total &&
-               (kind == "Branch" || kind == "Selected" || kind == "Memory" ||
-                kind == "Choice" || obj(binding).getObject("wave") ||
-                obj(binding).get("sourceNumberChoices") ||
-                obj(binding).get("opaque") || obj(binding).get("freeOrder") ||
-                obj(binding).getString("frexp") == "source-specialization")) {
-        status = "UNSUPPORTED";
-        row["reason"] = "totality requires a deterministic scalar program";
-      } else if (kind == "ValueSlice") {
-        // Keep the function unresolved even on a successful value proof.
-        status = "UNSUPPORTED";
-        auto &B = obj(binding);
-        row["reason"] =
-            B.getArray("effects")
-                ? "stack and memory effects outside value slice"
-                : "NEON status and exceptional state outside value slice";
-        O Slice{{"direction", "new_refines_old"},
-                {"entry", field(B, "entry")},
-                {"returns", field(B, "returns")},
-                {"observations", field(B, "observations")}};
-        if (!needsModel)
-          bindModel();
-        needsModel = true;
-        Slice["status"] = prove(B, Slice, i, false, true);
-        row["valueSlice"] = std::move(Slice);
-      } else if (kind == "Selected") {
-        if (!needsModel)
-          bindModel();
-        needsModel = true;
-        auto &B = obj(binding);
-        row["semanticProfile"] = field(B, "selected");
-        for (const auto *Key : {"target", "features", "entry", "returns",
-                                "observations", "assumptions"})
-          row[Key] = field(B, Key);
-        if (B.get("waveSize"))
-          row["waveSize"] = field(B, "waveSize");
-        row["semanticKey"] = sha(bytes(binding));
-        status = prove(B, row, i);
-        if (!flag(obj(req), "forward") &&
-            (str(obj(req), "mode") == "expectation" || !o.Comparison.empty())) {
-          O Reverse{{"direction", "old_refines_new"}};
-          std::string Back = "UNKNOWN";
-          if (B.getString("selected") == "machine-v1" || B.get("conditions")) {
-            O Swapped = B;
-            std::swap(Swapped["old"], Swapped["new"]);
-            Back = prove(Swapped, Reverse, i, true);
-          } else if (B.getObject("dag")) {
-            // Recompute byte choices and the witness in the other direction.
-            auto Swapped = bindRegisterBytes(object(obj(p.old), "facts"),
-                                             object(obj(p.now), "facts"), true);
-            require(Swapped.has_value(), "missing reverse byte binding");
-            Back = prove(*Swapped, Reverse, i, true);
-          } else {
-            Reverse["reason"] = "instruction lowering has no reverse theorem";
-          }
-          RecordReverse(std::move(Reverse), Back);
-        }
-      } else if (kind == "Branch" || kind == "Control" || kind == "Memory" ||
-                 kind == "Choice") {
-        if (!needsModel)
-          bindModel();
-        needsModel = true;
-        auto &b = obj(binding);
-        status = prove(b, row, i);
-        row["semanticKey"] = sha(bytes(binding));
-        if (kind == "Branch") {
-          row["composition"] = "branch-context";
-          for (const auto *Key : {"mi", "block", "width", "old", "new"})
-            row[Key] = field(b, Key);
-        } else if (kind == "Control") {
-          row["composition"] = "block-lockstep";
-          row["blocks"] = array(b, "blocks").size();
-        } else if (kind == "Memory") {
-          auto Model = str(object(b, "memory"), "model");
-          row["composition"] =
-              Model == "sequential" ? "sequential-memory" : Model;
-          row["memory"] = field(b, "memory");
-        } else if (isFPChoiceProgram(b) ||
-                   b.getString("profile") == "amdgpu-fp-cfg/v1") {
-          row["composition"] = "fp-choice";
-          if (b.get("entryPolicy")) {
-            row["entryPolicy"] = field(b, "entryPolicy");
-            row["widths"] = field(b, "widths");
-          }
-          if (b.getString("profile") == "amdgpu-fp-cfg/v1")
-            row["blocks"] = arr(array(b, "effects")[0]).size();
-          for (const auto *Key : {"profile", "entry", "exit", "environment"})
-            row[Key] = field(b, Key);
-        } else if (b.get("insert")) {
-          row["composition"] = "scalable-insert";
-          for (const auto *Key : {"profile", "entry", "exit", "insert"})
-            row[Key] = field(b, Key);
-        } else {
-          row["composition"] = b.getString("fixChoices") == "freeze"
-                                   ? "choice-freeze"
-                               : b.get("fixExtensions") ? "choice-extension"
-                               : b.get("fixChoices")    ? "choice-value"
-                                                        : "choice-lockstep";
-          row["coverage"] = "partial";
-          row["gaps"] = A{O{{"name", "nondeterministic-value"}}};
-        }
-        if (!flag(obj(req), "forward")) {
-          O reverse = b;
-          if (needsReverseBinding(b)) {
-            // Target coins and source witnesses are directional. Rebuild the
-            // whole program, which uses no matched regions or cuts.
-            O ReverseLocation;
-            auto Back = bindGMIR({p.identity, p.now, p.old}, analysis,
-                                 ReverseLocation, Profile, FileDiff);
-            reverse = std::move(*Back.getAsObject());
-            LimitObservations(reverse,
-                              Facts.PrivateEnds && reverse.getObject("memory"));
-          } else if (kind == "Branch") {
-            std::swap(reverse["old"], reverse["new"]);
-          } else if (kind == "Memory" &&
-                     object(b, "memory").getString("model") ==
-                         "aarch64-neon-interleave") {
-            (*reverse.getObject("dag"))["reverse"] = true;
-          } else if (kind != "Control") {
-            reverseEffects(reverse);
-          } else {
-            if (const auto *Order = b.getArray("blockOrder")) {
-              A Blocks, Inverse = *Order;
-              for (unsigned J = 0; J < Order->size(); ++J) {
-                unsigned K = integer((*Order)[J]);
-                Blocks.push_back(array(b, "blocks")[K]);
-                Inverse[K] = J;
-              }
-              reverse["blocks"] = std::move(Blocks);
-              reverse["blockOrder"] = std::move(Inverse);
-            }
-            std::swap(reverse["oldConst"], reverse["newConst"]);
-            for (auto &v : *reverse.getArray("blocks")) {
-              auto &block = *v.getAsObject();
-              // The inverse of a complement is a complement too.
-              for (const char *Key : {"inputs", "outputs", "flipInputs"})
-                if (auto *Pairs = block.getArray(Key))
-                  for (auto &Rel : *Pairs) {
-                    auto &Pair = *Rel.getAsArray();
-                    std::swap(Pair[1], Pair[2]);
-                  }
-              for (auto suffix : {"", "Edges", "Condition"})
-                std::swap(block[std::string("old") + suffix],
-                          block[std::string("new") + suffix]);
-              if (block.getObject("reverseDag")) {
-                std::swap(block["dag"], block["reverseDag"]);
-                continue;
-              }
-              auto &d = object(block, "dag");
-              A roots;
-              for (auto &pair : array(d, "outputs"))
-                roots.push_back(A{arr(pair)[1], arr(pair)[0]});
-              auto dag =
-                  Canonical{array(d, "nodes")}.dag(array(d, "inputs"), roots);
-              block["dag"] = std::move(dag);
-            }
-          }
-          O rev{{"direction", "old_refines_new"}};
-          std::string ReverseStatus;
-          if (reverse.getString("kind") == kind) {
-            ReverseStatus = prove(reverse, rev, i, true);
-          } else {
-            ReverseStatus = "UNKNOWN";
-            rev["reason"] = reverse.getString("reason")
-                                .value_or("unresolved reverse choice binding")
-                                .str();
-          }
-          RecordReverse(std::move(rev), ReverseStatus);
-        }
-      } else if (kind == "Rule") {
-        if (!needsModel)
-          bindModel();
-        needsModel = true;
-        auto &b = obj(binding);
-        status = prove(b, row, i);
-        if (FileDiff) {
-          auto *Plan = b.getObject("slice");
-          if (Plan && Plan->getArray("segments")) {
-            row["proofPlan"] = "region-sequence";
-            row["segments"] = array(*Plan, "segments").size();
-          } else {
-            row["proofPlan"] = Plan ? "single-region" : "whole-program";
-          }
-        }
-        row["semanticKey"] = sha(
-            bytes(A{field(b, "profile"), field(b, "entry"), field(b, "exit"),
-                    field(b, "direction"), field(b, "dag")}));
-        if (!flag(obj(req), "forward")) {
-          auto &dag = object(b, "dag");
-          A roots;
-          for (auto &v : array(dag, "outputs"))
-            roots.push_back(A{arr(v)[1], arr(v)[0]});
-          O reverse{{"dag", Canonical{array(dag, "nodes")}.dag(
-                                array(dag, "inputs"), roots)}};
-          if (auto *Back = b.getObject("reverseDag")) {
-            reverse["dag"] = O(*Back);
-            reverse["reverseDag"] = O(dag);
-          }
-          if (b.get("interface"))
-            for (const auto *Key : {"dag", "reverseDag"})
-              if (auto *Dag = reverse.getObject(Key))
-                (*Dag)["guard"] = field(dag, "guard");
-          // Copy each key that limits a claim or its assumptions.
-          for (const auto *Key :
-               {"wave", "ldsSize", "workitemX", "frexp", "sourceNumberChoices",
-                "opaque", "freeOrder", "openRanges", "copies", "atomics",
-                "interface", "inputs", "undeclaredBits", "ranged"})
-            if (const auto *Context = b.get(Key))
-              reverse[Key] = *Context;
-          auto &programs = array(b, "programs");
-          reverse["programs"] = A{programs[1], programs[0]};
-          if (auto *cut = b.getObject("slice")) {
-            O swapped = *cut;
-            auto flip = [](O &piece) {
-              auto &sub = object(piece, "dag");
-              auto &ends = arr(array(sub, "outputs")[0]);
-              auto reversed = Canonical{array(sub, "nodes")}.dag(
-                  array(sub, "inputs"), A{V(A{ends[1], ends[0]})});
-              piece["dag"] = std::move(reversed);
-            };
-            if (auto *steps = swapped.getArray("segments")) {
-              std::swap(swapped["oldConstants"], swapped["newConstants"]);
-              for (auto &v : *steps) {
-                auto &step = *v.getAsObject();
-                std::swap(step["old"], step["new"]);
-                flip(step);
-              }
-            } else
-              flip(swapped);
-            reverse["slice"] = std::move(swapped);
-          }
-          O rev{{"direction", "old_refines_new"}};
-          auto back = prove(reverse, rev, i, true);
-          RecordReverse(std::move(rev), back);
-        }
-      } else
-        row["reason"] = str(obj(binding), "reason");
-      for (const auto *Key : {"ldsSize", "workitemX", "frexp", "opaque",
-                              "freeOrder", "openRanges", "copies", "atomics"})
-        if (const auto *Context = obj(binding).get(Key))
-          row[Key] = *Context;
-      // The names of the operations are not in the expression graph.
-      if (row.get("opaque"))
-        row["semanticKey"] = sha(bytes(binding));
-      if (const auto *Wave = obj(binding).getObject("wave")) {
-        row["wave"] = O(*Wave);
-        if (status == "REFUTED")
-          (*row.getObject("wave"))["witnessEntry"] =
-              "all active, replicated inputs";
-        row["semanticKey"] = sha(bytes(binding));
-      }
-      if (row.get("admissible"))
-        row["semanticKey"] =
-            sha(bytes(A{"total_on_admissible_inputs", field(row, "binding"),
-                        field(row, "admissible")}));
-      if (!o.diffOnly && status != "UNSUPPORTED" &&
-          obj(binding).getArray("regions")) {
-        auto &b = obj(binding);
-        auto forward = row.getString("forwardStatus").value_or(status);
-        A results;
-        std::set<std::string> distinct;
-        for (auto &v : array(b, "regions")) {
-          auto &local = obj(v);
-          O item{{"id", num(local, "region")}, {"status", "UNSUPPORTED"}};
-          if (auto *d = local.get("dag")) {
-            auto statement = bytes(*d);
-            distinct.insert(statement);
-            bool sameRule = (kind == "Rule" &&
-                             (*d == field(b, "dag") || b.getObject("slice"))) ||
-                            (kind == "Choice" && *d == field(b, "dag"));
-            // An input of a region can be poison. A proof under the entry
-            // contract does not prove its rule.
-            if (sameRule && forward == "PROVED" && !row.get("entryPolicy")) {
-              item["status"] = "REGION_PROVED";
-              item["claim"] = field(row, "claim");
-            } else if (sameRule && !o.Total && !b.getObject("slice") &&
-                       forward == "REFUTED") {
-              item["status"] = "REGION_REFUTED";
-              item["claim"] = field(row, "claim");
-              item["witness"] = field(row, "witness");
-              if (const auto *Search = row.get("witnessSearch"))
-                item["witnessSearch"] = *Search;
-            } else if (kind != "UNKNOWN" &&
-                       array(obj(*d), "nodes").size() <= 128) {
-              auto [it, fresh] = localClaims.try_emplace(statement);
-              if (fresh) {
-                auto &answer = it->second;
-                auto verdict = prove(local, answer, i, false, true);
-                answer["status"] =
-                    isOpen(verdict) ? verdict : "REGION_" + verdict;
-                if (InWorker)
-                  NewClaims[statement] = O(answer);
-              }
-              item = it->second;
-              item["id"] = num(local, "region");
-            } else {
-              item["status"] = "UNKNOWN";
-              item["reason"] = "local DAG limit";
-            }
-            item["statementKey"] = sha(statement);
-          }
-          if (kind == "UNKNOWN") {
-            item["status"] = "UNKNOWN";
-            item["reason"] = str(b, "reason");
-          }
-          item["scope"] = "ValueSlice";
-          auto &members = object(local, "members");
-          item["oldOps"] = array(members, "old").size();
-          item["newOps"] = array(members, "new").size();
-          item["instanceKey"] =
-              sha(bytes(A{field(row, "binding"), field(local, "region")}));
-          results.push_back(std::move(item));
-        }
-        row["uniqueGoals"] = distinct.size();
-        row["regions"] = std::move(results);
-      }
-      if (InterfaceSpec.get("guard"))
-        interfacePremises(row, status, InterfaceSpec, InterfaceLines);
-      row["status"] = status;
-      if (InWorker)
-        sendAnswer(o, std::move(row), std::move(NewClaims));
-      Record(fn, std::move(row));
-    }
-    Drain();
-    if ((functions.empty() ||
-         ((o.PR || !o.BaseLLC.empty()) && !unchanged.empty())) &&
-        r.Modules.empty())
-      counts["NO_GMIR_CHANGE"] = unchanged.size();
-    if (!r.Modules.empty()) {
-      A Modules;
-      for (const auto &Entry : r.Modules) {
-        O Row = Entry.identity;
-        Row["old"] = field(obj(Entry.old), "order");
-        Row["new"] = field(obj(Entry.now), "order");
-        StringRef Status = Entry.old == Entry.now ? "NO_GMIR_CHANGE"
-                           : o.diffOnly           ? "GMIR_CHANGE"
-                                                  : "UNSUPPORTED";
-        Row["status"] = Status;
-        if (Status == "UNSUPPORTED")
-          Row["reason"] =
-              "module transformation requires interprocedural semantics";
-        counts[Status] = counts.getInteger(Status).value_or(0) + 1;
-        Modules.push_back(std::move(Row));
-      }
-      run["modules"] = std::move(Modules);
-    }
-    if (!diff)
-      run["native"] = O(r.header);
-    // Emit a combined dump only when it represents one coherent module.
-    // Otherwise each invocation still has both endpoints in the checked run.
-    if (!diff && !RepeatedFunction &&
-        (r.Modules.empty() || (r.Modules.size() == 1 && r.pairs.empty()))) {
-      for (bool Old : {true, false}) {
-        if (!r.pairs.empty()) {
-          auto Module = [Old](const Pair &P) -> const V & {
-            return field(obj(Old ? P.old : P.now), "module");
-          };
-          if (llvm::any_of(r.pairs, [&](const Pair &P) {
-                return Module(P) != Module(r.pairs.front());
-              }))
-            continue;
-        }
-        auto Path = o.tmp / "dump";
-        const auto *Name = Old ? "old.mir" : "new.mir";
-        require(!execute({(o.bin / "mir-check").string(), "dump",
-                          (o.out / "input.run").string(), Old ? "old" : "new"},
-                         Path),
-                "cannot dump captured module");
-        artifact(o, Name, readFile(Path.native()));
-        run[Old ? "base" : "head"] = O{{"dump", Name}};
-      }
-    }
-    run["functions"] = std::move(functions);
-    run["unchangedFunctions"] = std::move(unchanged);
-    Verdict v;
-    v.add(counts);
-    auto summary = v.summary();
-    for (const auto &Entry : object(run, "functions"))
-      Verdict::countPremises(summary, obj(Entry.second));
-    V result = O{{"format", "NativeEvidence/v1"},
-                 {"engine", "llvm-cpp"},
-                 {"request", sha(bytes(req))},
-                 {"machine", sha(readFile(report.native()))},
-                 {"run", r.digest},
-                 {"counts", std::move(counts)},
-                 {"runs", A{std::move(run)}},
-                 {"summary", summary}};
-    recordChecks(*result.getAsObject(), o);
-    if (needsModel)
-      (*result.getAsObject())["model"] = sha(bytes(identity));
-    if (str(obj(req), "mode") == "offline")
-      (*result.getAsObject())["offlineManifest"] =
-          sha(readFile((o.out / "capture.json").native()));
-    artifact(o, "report.json", bytes(result) + "\n");
-    return result;
-  }
+};
+struct Session {
+  Options opt;
+  Evidence &Files;
+  CommandChecks State;
+  ModuleCache Modules;
+  std::string Manifest;
 
   int run(std::vector<unsigned> Numbers) {
     const Options base = opt;
@@ -4137,7 +1921,7 @@ struct Session {
     if (base.replay)
       inventory(base.out);
     if (base.command == "validate")
-      return validate();
+      return RewriteRun(State, opt, Files).validate();
     std::vector<Options> jobs;
     V Pull(nullptr);
     if (base.replay) {
@@ -4148,17 +1932,18 @@ struct Session {
       if (Format == "NativePRList/v1") {
         for (const auto &Number : array(obj(index), "prs"))
           Numbers.push_back(integer(Number));
-        return finish(base, verifyPulls(base, Numbers));
+        return State.finish(base, verifyPulls(base, Numbers), Files);
       }
       bool PRRequest =
           Format == "NativePRRequest/v1" || Format == "NativePRRequest/v2";
       require(base.PRTools.empty() || PRRequest,
               "--pr-tools requires PR evidence");
       if (Format == "NativeRewriteRequest/v1")
-        return verifyRewrites(flag(obj(index), "equiv"),
-                              flag(obj(index), "explain"), &obj(index));
+        return RewriteRun(State, opt, Files)
+            .verifyRewrites(flag(obj(index), "equiv"),
+                            flag(obj(index), "explain"), &obj(index));
       if (Format == "NativeTranslationRequest/v1")
-        return validate();
+        return RewriteRun(State, opt, Files).validate();
       if (PRRequest || Format == "NativeReviewRequest/v1" ||
           Format == "NativePassRequest/v1")
         Pull = prepareComparison(base, &obj(index), jobs);
@@ -4169,7 +1954,7 @@ struct Session {
       } else
         jobs.push_back(base);
     } else if (Numbers.size() > 1) {
-      return finish(base, verifyPulls(base, Numbers));
+      return State.finish(base, verifyPulls(base, Numbers), Files);
     } else if (base.PR || base.command == "review") {
       Pull = prepareComparison(base, nullptr, jobs);
     } else if (base.command == "pass") {
@@ -4249,7 +2034,7 @@ struct Session {
                 "mixed offline proof modes");
       }
     }
-    return finish(base, runJobs(base, Pull, jobs));
+    return State.finish(base, runJobs(base, Pull, jobs), Files);
   }
 
   V verifyPulls(const Options &Base, ArrayRef<unsigned> Numbers) {
@@ -4268,7 +2053,7 @@ struct Session {
       auto Dir = "pr-" + std::to_string(Number);
       Child.out /= Dir;
       Child.tmp /= Dir;
-      expected.insert(Child.out);
+      Files.expected.insert(Child.out);
       require(fs::create_directory(Child.tmp) &&
                   (Base.replay ? fs::is_directory(Child.out)
                                : fs::create_directory(Child.out)),
@@ -4295,19 +2080,20 @@ struct Session {
         require(Mode == Settings, "mixed PR verification modes");
       }
       // Each directory remains independently replayable.
-      Session Check{Child};
+      Session Check{Child, Files};
       auto Report = Check.runJobs(Child, Pull, Jobs);
-      if (Check.audited) {
-        if (identity == V(nullptr))
-          identity = std::move(Check.identity);
+      if (Check.State.audited) {
+        if (State.identity == V(nullptr))
+          State.identity = std::move(Check.State.identity);
         else
-          require(identity == Check.identity, "model changed between PRs");
-        audited = true;
+          require(State.identity == Check.State.identity,
+                  "model changed between PRs");
+        State.audited = true;
       }
       // The output of this command has its own checks, and the report has the
       // checks of the reports that it contains.
-      LibraryRuns += Check.LibraryRuns;
-      addStored(StoredChecks, Check.StoredChecks);
+      State.LibraryRuns += Check.State.LibraryRuns;
+      addStored(State.StoredChecks, Check.State.StoredChecks);
       Checks += num(obj(Report), "libraryChecks");
       if (const auto *Recorded = obj(Report).getObject("storedChecks"))
         addStored(Stored, *Recorded);
@@ -4321,7 +2107,7 @@ struct Session {
             {"main", Main},
             {"prs", A(Numbers)},
             {"mode", std::move(Mode)}};
-    artifact(Base, "request.json", bytes(O(Index)) + "\n");
+    Files.artifact(Base, "request.json", bytes(O(Index)) + "\n");
     Verdict Summary;
     Summary.add(Counts);
     V Result = O{{"format", "NativePRBatch/v1"},
@@ -4333,7 +2119,7 @@ struct Session {
                  {"libraryChecks", Checks}};
     if (!Stored.empty())
       (*Result.getAsObject())["storedChecks"] = std::move(Stored);
-    artifact(Base, "report.json", bytes(Result) + "\n");
+    Files.artifact(Base, "report.json", bytes(Result) + "\n");
     return Result;
   }
 
@@ -4356,17 +2142,17 @@ struct Session {
     V result(nullptr);
     const auto *PR = Pull.getAsObject();
     if (!PR && Jobs.size() == 1) {
-      opt = Jobs.front();
-      result = runOne();
+      Options opt = Jobs.front();
+      result = runOne(State, opt, Files, Modules, Manifest);
     } else {
       V Index = PR ? Pull
                    : V(O{{"format", "RequestList/v1"}, {"count", Jobs.size()}});
-      artifact(Base, "request.json", bytes(Index) + "\n");
+      Files.artifact(Base, "request.json", bytes(Index) + "\n");
       O counts;
       if (PR) {
         if (auto *Tests = PR->getArray("tests"))
           for (const auto &Test : *Tests)
-            expected.insert(Base.out / str(obj(Test), "file"));
+            Files.expected.insert(Base.out / str(obj(Test), "file"));
         unsigned Missing = num(*PR, "unsupportedTests");
         unsigned Failures = PR->getInteger("compilationFailures").value_or(0);
         if (Failures)
@@ -4379,10 +2165,10 @@ struct Session {
       A runs, digests;
       unsigned i = 0;
       for (auto &Job : Jobs) {
-        opt = Job;
+        Options opt = Job;
         std::string dir = "run-" + std::to_string(i++);
         opt.out /= dir;
-        expected.insert(opt.out);
+        Files.expected.insert(opt.out);
         opt.tmp /= dir;
         require(fs::create_directory(opt.tmp), "batch workspace");
         if (!Base.replay)
@@ -4399,9 +2185,9 @@ struct Session {
           Run["functions"] = O{};
           Run["stop"] = Job.Stop;
           // Only the head dump is available for this independent check.
-          artifact(opt, "right.mir", readFile(Job.other.native()));
+          Files.artifact(opt, "right.mir", readFile(Job.other.native()));
         } else {
-          auto Child = runOne();
+          auto Child = runOne(State, opt, Files, Modules, Manifest);
           Digest = sha(bytes(Child));
           const auto &Row = obj(Child);
           addCounts(counts, object(Row, "counts"));
@@ -4425,8 +2211,10 @@ struct Session {
         }
         if (!Job.TranslationSource.empty()) {
           Run["validationScope"] = "source IR vs head output";
-          checkTranslation(readFile(Job.TranslationSource.native()),
-                           readFile(Job.other.native()), Run, ValidationCounts);
+          RewriteRun(State, opt, Files)
+              .checkTranslation(readFile(Job.TranslationSource.native()),
+                                readFile(Job.other.native()), Run,
+                                ValidationCounts);
         }
         if (PR)
           Run["test"] = array(*PR, "inputs")[i - 1];
@@ -4444,7 +2232,7 @@ struct Session {
       result = O{{"format", "NativeBatch/v1"},  {"engine", "llvm-cpp"},
                  {"runs", std::move(runs)},     {"digests", std::move(digests)},
                  {"counts", std::move(counts)}, {"summary", std::move(Totals)}};
-      recordChecks(*result.getAsObject(), Base);
+      State.recordChecks(*result.getAsObject(), Base);
       if (PR) {
         auto &Report = *result.getAsObject();
         bool Review = !Base.BaseLLC.empty();
@@ -4458,32 +2246,9 @@ struct Session {
         if (!ValidationCounts.empty())
           Report["validationCounts"] = std::move(ValidationCounts);
       }
-      artifact(Base, "report.json", bytes(result) + "\n");
+      Files.artifact(Base, "report.json", bytes(result) + "\n");
     }
     return result;
-  }
-
-  int finish(const Options &Base, const V &Result) {
-    require(inventory(Base.out) == expected, "unexpected evidence entries");
-    if (audited)
-      require(identity == model(Base), "model changed during proof");
-    if (Base.replay) {
-      O Answer{{"status", "ACCEPTED"},
-               {"summary", field(obj(Result), "summary")}};
-      addChecks(Answer);
-      outs() << V(std::move(Answer)) << "\n";
-      return 0;
-    }
-    outs() << Result << "\n";
-    Verdict v;
-    v.add(object(obj(Result), "counts"));
-    if (const auto *Validation = obj(Result).getObject("validationCounts"))
-      v.add(*Validation);
-    return reportStatus(Base,
-                        Base.strict ? v.status()
-                        : v.refuted ? 4
-                                    : 0,
-                        field(obj(Result), "summary"));
   }
 };
 
@@ -4649,9 +2414,13 @@ int mainImpl(int argc, char **argv) {
       });
   if (o.command == "prove" || o.command == "check" || o.command == "eval" ||
       o.command == "export-lean" || VerifyFiles ||
-      (o.command == "replay" &&
-       llvm::none_of(Args, [](StringRef Arg) { return Arg == "--evidence"; })))
-    return Session{o}.rewrite(Args);
+      (o.command == "replay" && llvm::none_of(Args, [](StringRef Arg) {
+         return Arg == "--evidence";
+       }))) {
+    CommandChecks State;
+    Evidence Files;
+    return RewriteRun(State, o, Files).rewrite(Args);
+  }
   o.replay = o.command == "replay";
   require(o.command == "pass" || o.command == "diff" ||
               o.command == "offline" || o.command == "verify" ||
@@ -4797,7 +2566,8 @@ int mainImpl(int argc, char **argv) {
     require(fs::create_directory(o.out), "new output directory required");
   }
   o.Evidence = o.out;
-  int Status = Session{o}.run(std::move(Numbers));
+  Evidence Files;
+  int Status = Session{o, Files}.run(std::move(Numbers));
   cleanupWorkers();
   return Status;
 }
