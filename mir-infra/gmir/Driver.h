@@ -45,6 +45,8 @@ struct Options {
   bool Store = true, CheckLibrary = false;
   // The complete evidence directory, or empty. `out` can be a part of it.
   fs::path Evidence;
+  // The function whose binding fails in a test, see GMIR_TEST_BIND_ERROR.
+  std::string TestBindError;
   bool Total = false;
   bool forward = false, replay = false, diffOnly = false, strict = false;
 };

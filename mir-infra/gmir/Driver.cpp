@@ -165,6 +165,16 @@ int mainImpl(int argc, char **argv) {
     require(Value == "0" || Value == "1", "GMIR_LIBRARY_STORE must be 0 or 1");
     o.Store = Value == "1";
   }
+  // Only for tests. It can only stop the binding of this function, so it gives
+  // no answer.
+  if (const char *Name = std::getenv("GMIR_TEST_BIND_ERROR")) {
+    require(o.command != "replay",
+            "GMIR_TEST_BIND_ERROR is only for tests of new runs");
+    errs() << "gmir: test switch GMIR_TEST_BIND_ERROR: an error in the binding "
+              "of the function "
+           << Name << '\n';
+    o.TestBindError = Name;
+  }
   auto Rest = searchOptions(o, ArrayRef(argv, argc));
   argv = Rest.data();
   argc = Rest.size();

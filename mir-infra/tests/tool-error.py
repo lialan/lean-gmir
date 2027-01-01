@@ -67,8 +67,10 @@ def left(mark):
     return found
 
 
-def run(code, *args, jobs=4, table=None):
+def run(code, *args, jobs=4, table=None, switch=None):
     env = dict(os.environ, GMIR_JOBS=str(jobs))
+    if switch:
+        env["GMIR_TEST_BIND_ERROR"] = switch
     root = Path(f"tool-error-bin-{jobs}-{len(table or {})}").resolve()
     if table is not None:
         (root / "lake").mkdir(parents=True)
@@ -116,6 +118,27 @@ def check_failed(report, directory, reference):
         assert not files(rows, directory)[name], files(rows, directory)[name]
 
 
+def check_binding(name, jobs, reference):
+    """An error in the model of one function. The test switch makes it, because no input is known that does."""
+    directory = Path(f"tool-error-binding-{name}-{jobs}")
+    result = run(1, "diff", OLD, NEW, "--output", directory, jobs=jobs, switch=name)
+    assert result.stderr.startswith("gmir: test switch GMIR_TEST_BIND_ERROR: "), result.stderr
+    assert result.stderr.count("[TOOL_ERROR]") == 1, result.stderr
+    report = json.loads(result.stdout)
+    assert report["summary"]["verdict"] == "TOOL_ERROR" and report["summary"]["errors"] == 1, report["summary"]
+    rows, want = report["runs"][0]["functions"], reference["runs"][0]["functions"]
+    assert rows.keys() == want.keys(), rows.keys()
+    row = rows[name]
+    assert row == dict(status="TOOL_ERROR", comparison=row["comparison"], index=want[name]["index"], reason=
+                       "error of the tool in the model of the function: GMIR_TEST_BIND_ERROR has the name of this function"), row
+    assert not files(rows, directory)[name], files(rows, directory)[name]
+    for other in want.keys() - {name}:
+        assert rows[other] == want[other], other
+        for path in files(want, honest)[other]:
+            assert (directory / path).read_bytes() == (honest / path).read_bytes(), path
+    return directory
+
+
 def forged(source, change):
     """Replay a changed copy of the evidence. Each copy must be rejected."""
     copy = Path("tool-error-forged")
@@ -154,6 +177,9 @@ if sys.argv[1] == "prove":
     check_failed(json.loads(result.stdout), failed, good)
     serial = Path("tool-error-serial")
     check_failed(json.loads(run(1, "diff", OLD, NEW, "--strict-ci", "--output", serial, jobs=1, table=BROKEN).stdout), serial, good)
+    # The first and the last function, and a function that is REFUTED without the error.
+    for name, jobs in (("first", 4), ("wrong", 1), ("last", 4)):
+        check_binding(name, jobs, good)
     # An error that is not about one function ends the run.
     result = run(2, "diff", OLD, NEW, "--output", "tool-error-library", "--no-cache", table=dict(library=True))
     assert not result.stdout and "library check" in result.stderr and not Path("tool-error-library/report.json").exists(), result.stderr
@@ -186,4 +212,8 @@ else:
     assert f"mismatched binding-{index}.json" in forged(honest, append(f"binding-{index}.json"))
     assert text in forged(honest, hide)
     forged(failed, invent)
+    # An error in the model of a function is no answer, and the switch is not for a replay.
+    assert text.replace("bridge", "wrong") in forged(Path("tool-error-binding-wrong-1"), lambda copy: None)
+    result = run(2, "replay", "--strict", "--evidence", honest, switch="first")
+    assert "GMIR_TEST_BIND_ERROR is only for tests of new runs" in result.stderr and not result.stdout, result.stderr
     print("An error of the tool in one function keeps the rows of the other functions")

@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <unistd.h>
 #include <utility>
 
 namespace mir {
@@ -180,6 +181,44 @@ struct PassRun : ProofRun {
                  : Current.empty()    ? std::string()
                                       : " in the direction " + Current;
     return "error of the tool" + Where + ": " + Worker.Error + Ended;
+  }
+  // Make each binding in a child process, and return the error of each pair
+  // whose binding failed. After an error, a new child continues with the next
+  // pair.
+  std::map<unsigned, std::string>
+  bindingErrors(unsigned Count, function_ref<void(unsigned)> Bind) {
+    std::map<unsigned, std::string> Errors;
+    for (unsigned First = 0; First < Count; ++First) {
+      auto Dir = opt.tmp / ("bindings-" + std::to_string(First));
+      pid_t Child = startWorker(Dir);
+      // Without a child, an error ends the run.
+      if (Child < 0)
+        break;
+      if (Child == 0) {
+        reportToParent(Dir);
+        for (unsigned I = First; I < Count; ++I) {
+          std::ofstream(Dir / "pair", std::ios::binary) << I << '\n';
+          Bind(I);
+        }
+        ::_exit(0);
+      }
+      auto Worker = finishWorker("binding worker stopped", /*Contain=*/true);
+      if (Worker.Error.empty()) {
+        fs::remove_all(Dir);
+        break;
+      }
+      unsigned Pair;
+      require(!StringRef(readFile((Dir / "pair").native()))
+                      .trim()
+                      .getAsInteger(10, Pair) &&
+                  Pair >= First && Pair < Count,
+              "binding worker stopped");
+      fs::remove_all(Dir);
+      Errors[Pair] =
+          "error of the tool in the model of the function: " + Worker.Error;
+      First = Pair;
+    }
+    return Errors;
   }
   V SavedReport = nullptr;
   const O &savedEntry(const O &Binding, bool Reverse, bool Local) {
@@ -1011,6 +1050,17 @@ struct PassRun : ProofRun {
     // the evidence.
     const bool Contain = !o.replay;
     std::map<std::string, unsigned> Started;
+    auto RecordError = [&](const std::string &Name, unsigned Index,
+                           StringRef Stage, const std::string &Reason) {
+      Diagnostic Error(Stage, "TOOL_ERROR", o.source.native());
+      Error.Fields["function"] = Name;
+      Error.Fields["pair"] = Index;
+      Error.emit(Reason);
+      Record(Name, O{{"status", "TOOL_ERROR"},
+                     {"reason", Reason},
+                     {"comparison", Comparison},
+                     {"index", Index}});
+    };
     auto Collect = [&] {
       auto Worker = finishWorker("function worker stopped", Contain);
       if (!Worker.Error.empty()) {
@@ -1022,14 +1072,7 @@ struct PassRun : ProofRun {
         fs::remove(Binding);
         auto Reason = toolError(Worker);
         fs::remove_all(Worker.Dir);
-        Diagnostic Error("proof", "TOOL_ERROR", o.source.native());
-        Error.Fields["function"] = Worker.Name;
-        Error.Fields["pair"] = Index;
-        Error.emit(Reason);
-        Record(Worker.Name, O{{"status", "TOOL_ERROR"},
-                              {"reason", Reason},
-                              {"comparison", Comparison},
-                              {"index", Index}});
+        RecordError(Worker.Name, Index, "proof", Reason);
         return;
       }
       auto Reply = Files.readAnswer(o, Worker);
@@ -1047,26 +1090,41 @@ struct PassRun : ProofRun {
         Collect();
       Running = 0;
     };
-    for (unsigned i = 0; i < pairs.size(); i++) {
-      auto &p = r.pairs[i];
+    auto Profile = obj(req).getString("semanticProfile").value_or("auto");
+    auto LimitObservations = [&](O &Binding, bool Hide) {
+      for (auto *Program : {&Binding, Binding.getObject("refutation")})
+        if (Program) {
+          if (Hide)
+            Facts.hidePrivateMemory(*Program);
+          Facts.limitChoices(*Program);
+          Facts.statePointers(*Program);
+        }
+    };
+    // The names come first, because a child process also needs them.
+    Strings FunctionNames;
+    for (const auto &Pair : r.pairs) {
+      auto Name = str(Pair.identity, "fn");
+      if (!seen.insert(Name).second) {
+        RepeatedFunction = true;
+        Name += "@" + str(Pair.identity, "id") + "#" +
+                std::to_string(num(Pair.identity, "occurrence"));
+        require(seen.insert(Name).second, "duplicate identity");
+      }
+      FunctionNames.push_back(std::move(Name));
+    }
+    // Make the binding of a pair, and set Facts.
+    auto Bind = [&](unsigned I, O &Location) -> V {
+      auto &p = r.pairs[I];
       // An interface replaces the layout, so read the one of the file first.
       auto Refused = refusedLayout(p);
       auto InterfaceGap = InterfaceSpec.empty()
                               ? std::string()
                               : bindInterface(p, InterfaceSpec);
-      auto fn = str(p.identity, "fn");
-      if (!seen.insert(fn).second) {
-        RepeatedFunction = true;
-        fn += "@" + str(p.identity, "id") + "#" +
-              std::to_string(num(p.identity, "occurrence"));
-        require(seen.insert(fn).second, "duplicate identity");
-      }
-      auto &analysis = object(obj(pairs[i]), "analysis");
-      Function = fn;
+      auto &analysis = object(obj(pairs[I]), "analysis");
       Facts =
           readIRFacts(p, !InterfaceSpec.empty(), Modules, o.Offline.Commands);
-      O Location;
-      auto Profile = obj(req).getString("semanticProfile").value_or("auto");
+      require(o.replay || FunctionNames[I] != o.TestBindError,
+              "GMIR_TEST_BIND_ERROR has the name of this function");
       bool Failed = FailedISel.count(str(p.identity, "fn"));
       if (Refused.empty())
         Refused = refusedFeatures(p);
@@ -1079,16 +1137,30 @@ struct PassRun : ProofRun {
                   : !InterfaceGap.empty()
                       ? V(O{{"kind", "UNSUPPORTED"}, {"reason", InterfaceGap}})
                       : bindGMIR(p, analysis, Location, Profile, FileDiff);
-      auto LimitObservations = [&](O &Binding, bool Hide) {
-        for (auto *Program : {&Binding, Binding.getObject("refutation")})
-          if (Program) {
-            if (Hide)
-              Facts.hidePrivateMemory(*Program);
-            Facts.limitChoices(*Program);
-            Facts.statePointers(*Program);
-          }
-      };
       LimitObservations(*binding.getAsObject(), /*Hide=*/true);
+      return binding;
+    };
+    // An error in a binding ends the process that makes it. So in a new run, a
+    // child process makes each binding first, and only an error matters.
+    std::map<unsigned, std::string> Broken;
+    if (Contain)
+      Broken = bindingErrors(r.pairs.size(), [&](unsigned I) {
+        O Location;
+        Bind(I, Location);
+      });
+    for (unsigned i = 0; i < pairs.size(); i++) {
+      const auto &p = r.pairs[i];
+      const auto &fn = FunctionNames[i];
+      if (auto It = Broken.find(i); It != Broken.end()) {
+        Drain();
+        RecordError(fn, i, "semantics", It->second);
+        continue;
+      }
+      auto &analysis = object(obj(pairs[i]), "analysis");
+      bool Failed = FailedISel.count(str(p.identity, "fn"));
+      Function = fn;
+      O Location;
+      V binding = Bind(i, Location);
       auto kind = str(obj(binding), "kind");
       auto BindingFile = "binding-" + std::to_string(i) + ".json";
       if (!InterfaceSpec.empty())

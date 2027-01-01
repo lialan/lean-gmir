@@ -230,24 +230,29 @@ If one comparison has two directions, its status is the first of `REFUTED`, `TIM
 
 ### An error in one function
 
-`gmir diff`, `gmir pass` and the other comparisons of MIR functions check each function in its own process. If the tool fails in this
-process, the function has the status `TOOL_ERROR` and the other functions keep their rows. These errors give such a row:
+`gmir diff`, `gmir pass` and the other comparisons of MIR functions make the model of each function in a separate process first, and check
+each function in its own process. If the tool fails in one of these processes, the function has the status `TOOL_ERROR` and the other
+functions keep their rows. These errors give such a row:
 
-- The process of the function stops, for example because the system stops it at a memory limit.
+- The process stops, for example because the system stops it at a memory limit.
+- An internal check fails when the tool reads the function and makes its model.
 - The process that starts Lean stops, or the tool cannot write the claim.
 - Data that the tool needs for the claim of this function is missing.
 
-`reason` has the text of the error and the direction in which it occurred. If the other direction ended before the error, `reason` also
-has its status word. This is only information: the row has no verdict, no claim and no witness, and the tool does not keep files of this
+`reason` has the text of the error and the direction in which it occurred, or it says that the error is in the model of the function. If
+the other direction ended before the error, `reason` also has its status word. This is only information: the row has no verdict, no claim and no witness, and the tool does not keep files of this
 function. So a counterexample in one direction can be only in `reason`. The summary has the verdict `TOOL_ERROR`, its field `errors`
 counts the function, and the exit code is 1, also without `--strict-ci` and also if a different function is `REFUTED`.
 
 Each other error ends the command with exit code 2 and without a report. Examples are an input that LLVM does not accept, a failed check of
-the Lean library, and a Lean installation that does not work. An error before the process of the function starts, when the tool reads the
-function and makes its model, also ends the command.
+the Lean library, and a Lean installation that does not work.
 
 A replay never makes such a row: each error rejects the evidence. Evidence with a `TOOL_ERROR` row is also rejected, because it has no answer
 for this function. Make the evidence again.
+
+The environment variable `GMIR_TEST_BIND_ERROR` is a switch for the tests of the tool. Its value is the name of a function, and the tool
+then makes an error when it makes the model of this function. It cannot give a verdict. The tool writes a line to standard error if the
+variable is set, and a replay does not accept it.
 
 ### Invalid and unsupported inputs
 
