@@ -110,6 +110,38 @@ static V joinPieces(A &Nodes, ArrayRef<FieldPiece> Pieces, unsigned W) {
   return Result;
 }
 
+// The pointers from an entry register that the function only stores as a value
+// or converts to an integer type. No access uses one as its address, so a
+// function sees only the bits of such a pointer.
+static std::set<unsigned> storedPointers(const Graph &G) {
+  std::set<unsigned> Entry, Stored, Other;
+  for (auto [I, N] : llvm::enumerate(G.nodes))
+    for (const auto &[J, Arg] : llvm::enumerate(array(G.mi(I), "operands"))) {
+      const auto &Op = obj(Arg);
+      auto Reg = Op.getInteger("vreg");
+      if (!Reg)
+        continue;
+      const auto &Ops = array(G.mi(I), "operands");
+      if (flag(Op, "def")) {
+        if (N.op == "COPY" && Ops.size() == 2 && obj(Ops[1]).get("phys"))
+          Entry.insert(*Reg);
+      } else if ((N.op == "G_STORE" && J == 0) ||
+                 ((N.op == "G_BITCAST" || N.op == "G_PTRTOINT") && J == 1)) {
+        Stored.insert(*Reg);
+      } else {
+        Other.insert(*Reg);
+      }
+    }
+  std::set<unsigned> Result;
+  for (const auto &Row : array(G.facts, "vregs")) {
+    unsigned Reg = num(obj(Row), "vreg");
+    if (obj(Row).getObject("pointer") && Entry.count(Reg) &&
+        Stored.count(Reg) && !Other.count(Reg))
+      Result.insert(Reg);
+  }
+  return Result;
+}
+
 static bool preservesDenormals(const O &Facts, unsigned Width) {
   // bindPrograms accepts an interface only in the default environment.
   if (Facts.get("interface"))
@@ -229,7 +261,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
   if (!Little && memory)
     return fail("memory access in a big-endian data layout");
   bool AArch64 = !gpu && !XLen && Little;
-  bool PointerBits = !memory && snapshotVersion(f) >= 10;
+  bool PointerFacts = snapshotVersion(f) >= 10;
+  bool PointerBits = !memory && PointerFacts;
   // Loads run before the pure prefix. Only stores without reads can
   // consume addresses computed by that prefix.
   bool StoreAddress =
@@ -245,6 +278,9 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
            (Object.getAsObject() &&
             Object.getAsObject()->getString("kind") == "ir");
   };
+  std::set<unsigned> StoredPointers;
+  if (gpu && memory && FinalStore && PointerFacts)
+    StoredPointers = storedPointers(g);
   auto Properties = str(f, "properties");
   bool Banked = gpu && StringRef(Properties).contains("Legalized") &&
                 StringRef(Properties).contains("RegBankSelected");
@@ -287,11 +323,25 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
     unsigned PtrWidth = Ptr ? num(*Ptr, "layoutWidth")
                             : pointerWidth(l.value_or(""), str(f, "layout"));
     unsigned PtrLanes = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
+    if (Ptr && StoredPointers.count(num(o, "vreg"))) {
+      // The value has no access through it, so its address space needs no
+      // memory model. The checks of a bank and of a vector stay the same.
+      if (!PtrWidth || num(*Ptr, "width") != PtrWidth ||
+          field(o, "class") != V(nullptr) || field(o, "bank") != V(nullptr))
+        return fail("width, class or bank of a stored pointer");
+      if (PtrLanes != 1 &&
+          (!Little || PtrLanes > 64 || Wave || Group || Workitem || Mixed))
+        return fail("unsupported pointer vector");
+      Vector |= PtrLanes != 1;
+      Shapes[num(o, "vreg")] = {PtrLanes, PtrWidth};
+      width[num(o, "vreg")] = PtrWidth;
+      continue;
+    }
     if (Ptr && memory && !isMemorySpace(num(*Ptr, "addressSpace")))
       return fail(("no memory model for address space " +
                    Twine(num(*Ptr, "addressSpace")))
                       .str());
-    if ((!choice || (FixChoices && PointerBits) || (FPProgram && Reads)) &&
+    if ((!choice || PointerBits || (FPProgram && Reads)) &&
         ((PointerBits && Ptr) ||
          (AArch64 && StoreAddress && Ptr && l == "p0") ||
          (gpu && PtrWidth &&
@@ -329,7 +379,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
         if (!Little)
           return fail("vector in a big-endian data layout");
         if ((!gpu && !AArch64) || memory || Wave || Group || Workitem ||
-            PtrLanes > 64)
+            (choice && !FixChoices) || PtrLanes > 64)
           return fail("unsupported pointer vector");
         Vector = true;
       }
@@ -708,7 +758,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
                             n.op == "G_CONSTANT" || n.op == "G_PTRMASK" ||
                             (n.op == "G_EXTRACT_VECTOR_ELT" && j < 2) ||
                             n.op == "G_EXTRACT" || n.op == "G_INSERT" ||
-                            (Pick && FixedVector(o)));
+                            Pick);
         if (!memory && !RawPointer && o.get("vreg") &&
             pointers.count(num(o, "vreg"))) {
           if (a.size() != 2 || (op != "COPY" && n.op != "G_BITCAST"))
@@ -1038,11 +1088,17 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
       unsigned v = num(obj(a[0]), "vreg"), ptr = num(obj(a[1]), "vreg");
       auto &m = obj(array(mi, "memory")[0]);
       auto Type = integerShape(m.getString("llt").value_or(""));
+      // An access of the same type stores all bits of a pointer.
+      bool Pointer = StoredPointers.count(v);
+      if (Pointer &&
+          m.getString("llt") == arr(g.RegisterAttrs.at(v))[0].getAsString())
+        Type = Shapes.at(v);
       unsigned Storage = alignTo(Type.Width, 8u);
       unsigned align;
       if (!values.count(v) || !values.count(ptr) || !pointers.count(ptr) ||
           pointers.count(v) || !Type.Width ||
           Type.Count != Shapes.at(v).Count || Type.Width > width[v] ||
+          (Pointer && Type.Width != width[v]) ||
           (Type.Count > 1 && (!FinalStore || Type.Width != width[v] ||
                               Storage != Type.Width)) ||
           (!FinalStore &&
@@ -1681,8 +1737,10 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
     } else if (n.op == "G_INTTOPTR" || n.op == "G_PTRTOINT") {
       auto Src = x.getInteger("vreg");
       bool ToPtr = n.op == "G_INTTOPTR";
-      if ((!PointerBits && !(StoreAddress && ToPtr)) || a.size() != 2 ||
-          !Src || !values.count(*Src) || !pointers.count(ToPtr ? d : *Src) ||
+      bool Stored = !ToPtr && Src && StoredPointers.count(*Src);
+      if ((!PointerBits && !(StoreAddress && ToPtr) && !Stored) ||
+          a.size() != 2 || !Src || !values.count(*Src) ||
+          (!Stored && !pointers.count(ToPtr ? d : *Src)) ||
           !IntegerOperands.count(ToPtr ? *Src : d) ||
           Shapes.at(*Src).Count != Count)
         return fail("pointer conversion shape");
