@@ -610,6 +610,12 @@ These limits also apply:
   `G_ADDRSPACE_CAST` is `UNSUPPORTED`, because its result depends on the target.
   For a non-integral address space, the reason is
   `non-integral pointer in address space` and the number.
+- **Fields of registers.** `G_EXTRACT` and `G_INSERT` have a model at each bit offset if the field is smaller than the
+  register and does not go past its end. The register and the field can be scalars or fixed vectors with different lane
+  widths. Bit 0 is the least significant bit of lane 0. Each result lane depends only on the lanes that give it bits, so a
+  poison lane does not change the other lanes. An integral pointer gives and takes its bits in the same way as `G_PTRTOINT`
+  and `G_INTTOPTR`, if the function has no memory access. If the register and the field are both pointers, the field must be
+  one or more complete lanes of the same address space. If not, the reason is `pointer field in another pointer`.
 - **Flags of `G_PTR_ADD`.** `nuw` has its full meaning, the same as `nuw` on `G_ADD`: the result is poison if the
   unsigned sum of the address and the offset wraps. A function with floating-point operations refuses it. `nusw` and `inbounds` have a model for one pointer in a function
   with one block and without a memory access, a call, an undefined value or a virtual interface. `inbounds` also has a model for

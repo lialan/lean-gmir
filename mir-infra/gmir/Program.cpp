@@ -2,6 +2,7 @@
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
+#include <numeric>
 namespace mir {
 std::vector<bool> usedTwice(const Graph &G, std::vector<bool> Result) {
   std::map<std::pair<unsigned, unsigned>, unsigned> Uses;
@@ -26,6 +27,110 @@ std::vector<bool> usedTwice(const Graph &G, std::vector<bool> Result) {
           Changed = Result[R.def] = true;
   }
   return Result;
+}
+
+// G_EXTRACT and G_INSERT with a field that does not consist of complete lanes.
+// Find the source of each result bit. Consecutive bits of one register lane
+// are one run. Each result lane reads only the lanes of its own runs.
+static void appendField(const O &MI, unsigned Start, unsigned I,
+                        const std::map<unsigned, IntegerShape> &Shapes,
+                        std::map<unsigned, unsigned> &Regs, A &Insts) {
+  struct Run {
+    unsigned Loc, Width, Low, Size;
+  };
+  const auto &Ops = array(MI, "operands");
+  unsigned Dst = num(obj(Ops[0]), "vreg"), Src = num(obj(Ops[1]), "vreg");
+  bool Insert = Ops.size() == 4;
+  unsigned Part = Insert ? num(obj(Ops[2]), "vreg") : Src;
+  unsigned Field = Shapes.at(Part).Count * Shapes.at(Part).Width;
+  auto Result = Shapes.at(Dst);
+  unsigned W = Result.Width;
+  auto Emit = [&](unsigned Bits, StringRef Op, A Args) -> V {
+    Insts.push_back(A{I, Bits, Insts.size(), Op, std::move(Args)});
+    return A{"read", Bits, Insts.size() - 1};
+  };
+  auto Shift = [&](StringRef Op, unsigned Bits, V Value, unsigned Amount) {
+    auto By = Emit(32, "G_CONSTANT", A{V(A{"lit", 32, utohexstr(Amount)})});
+    return Emit(Bits, Op, A{std::move(Value), std::move(By)});
+  };
+  auto Take = [&](const Run &R) -> V {
+    V Lane = A{"read", R.Width, R.Loc};
+    if (R.Size == R.Width)
+      return Lane;
+    if (R.Size >= 8 && R.Width % R.Size == 0 && R.Low % R.Size == 0) {
+      Emit(R.Size, "G_UNMERGE_VALUES", A{Lane});
+      Insts.back().getAsArray()->push_back(R.Low / R.Size);
+      return A{"read", R.Size, Insts.size() - 1};
+    }
+    if (R.Low)
+      Lane = Shift("G_LSHR", R.Width, Lane, R.Low);
+    return Emit(R.Size, "G_TRUNC", A{Lane});
+  };
+  A Lanes;
+  for (unsigned K = 0; K < Result.Count; ++K) {
+    SmallVector<Run, 4> Runs;
+    for (unsigned Bit = K * W; Bit < (K + 1) * W; ++Bit) {
+      bool Inside = Insert && Bit >= Start && Bit - Start < Field;
+      unsigned Reg = Inside ? Part : Src;
+      unsigned At = Inside ? Bit - Start : Insert ? Bit : Start + Bit;
+      unsigned Width = Shapes.at(Reg).Width;
+      unsigned Loc = Regs.at(Reg) + At / Width, Low = At % Width;
+      if (!Runs.empty() && Runs.back().Loc == Loc &&
+          Runs.back().Low + Runs.back().Size == Low)
+        ++Runs.back().Size;
+      else
+        Runs.push_back({Loc, Width, Low, 1});
+    }
+    if (Runs.size() == 1) {
+      Lanes.push_back(Take(Runs[0]));
+      continue;
+    }
+    // The bits that stay in their places use one mask, if the runs are not
+    // words of 32 bits. Other runs of whole bytes are words of one size.
+    APInt Mask(W, 0);
+    V Kept(nullptr);
+    unsigned Unit = W, At = 0;
+    for (const auto &R : Runs) {
+      Unit = std::gcd(std::gcd(Unit, R.Width), std::gcd(R.Low, R.Size));
+      if (R.Width == W && R.Low == At) {
+        Mask.setBits(At, At + R.Size);
+        Kept = A{"read", W, R.Loc};
+      }
+      At += R.Size;
+    }
+    if (Unit >= (Mask.isZero() ? 8 : 32)) {
+      A Words;
+      for (const auto &R : Runs)
+        for (unsigned Low = R.Low; Low < R.Low + R.Size; Low += Unit)
+          Words.push_back(Take({R.Loc, R.Width, Low, Unit}));
+      Lanes.push_back(Emit(W, "G_MERGE_VALUES", std::move(Words)));
+      continue;
+    }
+    V Value(nullptr);
+    auto Join = [&](V Term) {
+      Value = Value == V(nullptr) ? std::move(Term)
+                                  : Emit(W, "G_OR", A{Value, std::move(Term)});
+    };
+    if (!Mask.isZero()) {
+      SmallString<64> Text;
+      Mask.toStringUnsigned(Text, 16);
+      auto Bits = Emit(W, "G_CONSTANT", A{V(A{"lit", W, Text.str().str()})});
+      Join(Emit(W, "G_AND", A{Kept, Bits}));
+    }
+    At = 0;
+    for (const auto &R : Runs) {
+      if (R.Width != W || R.Low != At) {
+        auto Bits = Emit(W, "G_ZEXT", A{Take(R)});
+        Join(At ? Shift("G_SHL", W, Bits, At) : Bits);
+      }
+      At += R.Size;
+    }
+    Lanes.push_back(std::move(Value));
+  }
+  // A vector value has consecutive locations.
+  Regs.emplace(Dst, Insts.size());
+  for (const auto &Lane : Lanes)
+    Emit(W, "COPY", A{Lane});
 }
 
 // A second lowering retains all instruction boundaries and physical writes.
@@ -506,7 +611,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       require(!obj(ops.back()).getString("imm")->getAsInteger(10, Start),
               "vector offset");
       unsigned Src = num(obj(ops[1]), "vreg");
-      if (g.nodes[i].op == "G_EXTRACT" && Shapes.at(Src).Count == 1) {
+      if (g.nodes[i].op == "G_EXTRACT" && Shapes.at(Src).Count == 1 &&
+          Shape.Count == 1) {
         unsigned Bits = width.at(Src), Input = reg.at(Src);
         if (Start) {
           unsigned Amount = insts.size();
@@ -521,7 +627,14 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                           A{V(A{"read", Bits, Input})}});
         continue;
       }
-      if (g.nodes[i].op == "G_EXTRACT" || g.nodes[i].op == "G_INSERT")
+      bool Bits = g.nodes[i].op == "G_EXTRACT" || g.nodes[i].op == "G_INSERT";
+      if (Bits && (Start % Shape.Width || width.at(Src) != Shape.Width ||
+                   (ops.size() == 4 &&
+                    width.at(num(obj(ops[2]), "vreg")) != Shape.Width))) {
+        appendField(mi, Start, i, Shapes, reg, insts);
+        continue;
+      }
+      if (Bits)
         Start /= Shape.Width;
       unsigned Base = reg.at(Src);
       bool Insert = ops.size() == 4;
