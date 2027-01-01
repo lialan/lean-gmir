@@ -646,6 +646,8 @@ These limits also apply:
   memory model for its address space. A load from address space 6 is a second exception, see the item below.
   On AMDGPU, the function can read the pointer from VGPRs or from SGPRs. A live-in
   has one defined value, so an overlap of two different views is `UNSUPPORTED`.
+  This is also so for a flat pointer (address space 0), for example of
+  [divided accesses](#split-and-merged-accesses) and of a last store.
 - **Pointers as stored values.** An AMDGPU function can store an integral pointer or a vector
   of them if it comes from a VGPR, has no register bank and has no other use than `G_STORE`,
   `G_BITCAST` or `G_PTRTOINT`. The model stores the bits of the pointer and no provenance.
