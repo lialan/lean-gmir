@@ -28,6 +28,14 @@ NOW_DECIDED = dict(
     remainder="PROVED",                 # The same G_FREM with the same operands after two G_FNEG (6f0b880b).
     double_remainder="PROVED",          # The same, with the same value in both operands (6f0b880b).
     abs_by_register="PROVED",           # A mask of the complete register clears the two sign bits (910259f7).
+    # A floating-point operation of AMDGPU on s16 has the format IEEE half (LLVM getFltSemanticForLLT).
+    trip_s16="PROVED", constant_half_s16="PROVED", history_s16="PROVED", type_s16="PROVED", unused_s16="PROVED",
+    # The sum of a value and itself is another value. One of the results of the minimum of a value and itself is this value.
+    untyped_add="REFUTED", untyped_fma="REFUTED", untyped_fmad="REFUTED", untyped_fminnum="PROVED", untyped_fmaximumnum="PROVED",
+    # The new side inverts each bit of the source.
+    gap_untyped_trip="REFUTED",
+    # The canonical form of a canonical value is this value (tests/test_dfp.py).
+    no_format="PROVED",
     # G_ADD on <2 x f16> is legal MIR, and it adds the bits of each lane as integers. The new side inverts the bits.
     gap_integer_add="REFUTED")
 LISTED = json.loads((Path(__file__).resolve().parent / "native_gaps.json").read_text())

@@ -196,7 +196,7 @@ OPEN = {
 
 # Forms without a meaning. Each one must prevent a verdict, and the reason is a part of the message of the reader.
 GAPS = {
-    "no_format": (trip(("<2 x s16>", "$vgpr0"), "<2 x s32>"), "fp-format-unknown"),
+    "untyped_trip": (trip(("<2 x s16>", "$vgpr0"), "<2 x s32>"), "fp-format-unknown"),
     "two_formats": (["%0:_(<2 x f16>) = COPY $vgpr0", "%1:_(<2 x bf16>) = COPY $vgpr1",
                      "%2:_(<4 x f16>) = G_CONCAT_VECTORS %0(<2 x f16>), %1(<2 x bf16>)", "$vgpr0_vgpr1 = COPY %2(<4 x f16>)"],
                     "fp-operand"),

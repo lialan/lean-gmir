@@ -414,13 +414,14 @@ static bool isFloatOperation(const O &Facts, const Node &N, bool ReadFP,
          N.op == "G_SHL" || N.op == "G_OR" || N.op == "G_ADD" ||
          N.op == "G_SUB" || N.op == "G_SMIN" || N.op == "G_SMAX" ||
          N.op == "G_MERGE_VALUES" || N.op == "G_UNMERGE_VALUES" ||
-         N.op == "G_BUILD_VECTOR" || N.op == "G_CONCAT_VECTORS" ||
-         N.op == "S_ENDPGM" || N.op == "SI_RETURN" ||
-         N.op == "SI_RETURN_TO_EPILOG" || N.op == "G_EXTRACT_VECTOR_ELT" ||
-         N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "G_ICMP" ||
-         N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF" ||
-         N.op == "IMPLICIT_DEF" || N.op == "G_FREEZE" ||
-         isOpaqueFunction(N.op) || isOpaqueEvent(N.op) || convertedByte(N.op);
+         N.op == "G_BUILD_VECTOR" || N.op == "G_BUILD_VECTOR_TRUNC" ||
+         N.op == "G_CONCAT_VECTORS" || N.op == "S_ENDPGM" ||
+         N.op == "SI_RETURN" || N.op == "SI_RETURN_TO_EPILOG" ||
+         N.op == "G_EXTRACT_VECTOR_ELT" || N.op == "G_IS_FPCLASS" ||
+         N.op == "G_FCMP" || N.op == "G_ICMP" || N.op == "S_NOP" ||
+         N.op == "G_IMPLICIT_DEF" || N.op == "IMPLICIT_DEF" ||
+         N.op == "G_FREEZE" || isOpaqueFunction(N.op) || isOpaqueEvent(N.op) ||
+         convertedByte(N.op);
 }
 
 // The other operations of a lowered integer conversion or division. Each
@@ -925,6 +926,16 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     return gap("unsupported volatile continuation");
   s.gpu = gpu;
   s.XLen = XLen;
+  // getFltSemanticForLLT (LowLevelTypeUtils.cpp): "Any scalar type always
+  // matches IEEE format", so s16 is half. AMDGPUTargetMachine enables the
+  // extended types, where a bfloat register has the type bf16. Do not use this
+  // rule if a side has bf16, because a cast can then hide the format.
+  auto HasBFloat = [](const O &Facts) {
+    return llvm::any_of(array(Facts, "vregs"), [](const V &Reg) {
+      return obj(Reg).getString("llt").value_or("").contains("bf16");
+    });
+  };
+  s.UntypedHalf = gpu && !Interface && !HasBFloat(f) && !HasBFloat(h);
   if (s.ThreadPointer && (s.choice || Effects.AnyExt || s.Division || s.memory))
     return gap("unsupported RISC-V thread pointer context");
   s.InsertReturn = XLen && s.choice && f.getString("features") == "+v" &&
@@ -1032,9 +1043,19 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       return gap("packed inputs after volatile read");
     A Programs{program(old, s.ports, left, false, Effects.ReadFP, true),
                program(now, s.ports, right, false, Effects.ReadFP, true)};
-    for (const auto &P : Programs)
-      if (array(obj(P), "insts").size() > Limit)
+    // The lowering of a vector on a subtarget without 16-bit instructions has
+    // many copies, shifts and masks of lanes, and only few floating-point
+    // operations. The lane moves add little time to a proof.
+    auto IsSite = [](const V &Inst) {
+      StringRef Op = *arr(Inst)[3].getAsString();
+      return Op.starts_with("G_F") && Op != "G_FCONSTANT";
+    };
+    for (const auto &P : Programs) {
+      const auto &Insts = array(obj(P), "insts");
+      bool LaneMoves = gpu && llvm::count_if(Insts, IsSite) <= 24;
+      if (Insts.size() > (LaneMoves ? std::max(Limit, 256u) : Limit))
         return gap("floating-point lane limit");
+    }
     auto Env = fpEnvironment(a, str(P.identity, "fn"), Selection);
     if (!Env || Env != fpEnvironment(b, str(P.identity, "fn"), Selection))
       return gap("unsupported floating-point environment");

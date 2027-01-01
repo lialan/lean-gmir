@@ -505,11 +505,11 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
   auto BoundType = [&](unsigned R) {
     return IEEERegisters.count(R) || (Banked && RawFP.count(R));
   };
-  // An untyped s16 cannot distinguish half from bfloat. A canonical
-  // site in this profile must have an unambiguous IEEE format.
+  // An untyped s16 does not name half or bfloat. Each format must be
+  // unambiguous, so s16 needs the conditions of Scalar::UntypedHalf.
   auto FPType = [&](unsigned R) {
     return IEEERegisters.count(R) || BFloatRegisters.count(R) ||
-           (RawFP.count(R) && width.at(R) != 16);
+           (RawFP.count(R) && (width.at(R) != 16 || UntypedHalf));
   };
   std::set<unsigned> Broadcast, Constants, NumericBounds, Canonicalized;
   std::set<unsigned> Uniform, SingleReadExtensions, MaskedFlags;

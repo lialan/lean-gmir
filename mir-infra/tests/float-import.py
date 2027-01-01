@@ -111,6 +111,9 @@ if sys.argv[1] == "prove":
         if name == "neg_s16":
             # Negating the sign bit twice works for either 16-bit format.
             want = "PROVED"
+        if name in ("trip_s16", "constant_half_s16", "history_s16", "type_s16", "unused_s16"):
+            # An operation on s16 has the format IEEE half, because no register has the type bf16.
+            want = "PROVED"
         if name == "remainder":
             # The same G_FREM of the same operand after two G_FNEG.
             want = "PROVED"
@@ -141,7 +144,10 @@ if sys.argv[1] == "prove":
     assert [end[2] for end in rows["trip_at_2_24_1"]["witness"][1]] == [[1 << 24], [(1 << 24) + 1]]
     assert rows["site_and_masks"]["exit"] == "VGPR0,VGPR1"
     assert "unsupported G_UITOFP: instruction flags" in rows["ui_flag"]["reason"]
-    assert "typed IEEE conversion" in rows["unused_s16"]["reason"]
+    assert "floating constant format" in rows["constant_bfloat_s16"]["reason"], rows["constant_bfloat_s16"]
+    # The integer type i16 names no format.
+    for name in ("trip_i16", "constant_half_i16"):
+        assert rows[name]["status"] == "UNSUPPORTED", rows[name]
     for name in TARGET:
         assert "G_AMDGPU_" in cases[f"branch_{name}"][2]
         assert rows[f"branch_{name}"]["reason"] == "unsupported control or effect", rows[f"branch_{name}"]

@@ -486,7 +486,7 @@ functions, no blocks and no physical registers. To check a real MIR file, use
 | --- | --- |
 | Header lines | `target`, then `inputs`, then `pre`, all optional. A comment starts with `;`. |
 | Scalar types | `iN` and `sN` with a width from 1 to 256 (1024 in a rewrite with `G_FREEZE`), `f16`, `bf16`, `f32`, `f64` |
-| 16-bit floating point | Operations need `f16`. `s16` and `i16` do not name a format, and the tool rejects them there. `bf16` has the arithmetic operations, for example `G_FADD`, `G_FMUL` and `G_FMA`, and some conversions and copies. |
+| 16-bit floating point | Operations need `f16`. `s16` and `i16` do not name a format, and the tool rejects them there. Real LLVM MIR for AMDGPU has [one exception](#floating-point-operations-on-s16-of-amdgpu). `bf16` has the arithmetic operations, for example `G_FADD`, `G_FMUL` and `G_FMA`, and some conversions and copies. |
 | `f128`, `x86_fp80`, `ppc_fp128` | Not supported |
 | Fixed vectors | 2 to 8 lanes of the scalar types above or of `p0` |
 | Scalable vectors | `<vscale x N x T>` with N from 1 to 64. All scalable types must have the same N, all results must be scalable, and each lane must be independent. There is no `target` line. One pattern for an element insertion into a scalable vector is also supported. |
@@ -1435,6 +1435,22 @@ lowering is wrong.
 
 A conversion in two steps can have no verdict. For example, `G_UITOFP` from `i32` to `f64` with a `G_FPTRUNC` to `f32` is
 `UNKNOWN` in place of one `G_UITOFP` to `f32`.
+
+### Floating-point operations on `s16` of AMDGPU
+
+An operation on `s16` or on a vector of `s16` has the format `f16` in real LLVM MIR for AMDGPU. The LLVM function
+`getFltSemanticForLLT` gives the IEEE format of the width to each type `sN`, and the AMDGPU target uses the type `bf16` for
+bfloat. These limits apply:
+
+- No register of the two functions has the type `bf16`. If not, a cast can hide the format, and the reason is
+  `requires typed floating-point operation` or a similar one.
+- A `G_FCONSTANT` must have a `half` operand. For a `bfloat` operand the reason is
+  `missing or mismatched floating constant format`.
+- The type `i16` still names no format. The rule does not apply to another target or to a rewrite file.
+
+A function with a floating-point operation can have at most 128 instructions in the model, and 512 with an integer conversion.
+For AMDGPU the limit is 256 if the function has at most 24 floating-point operations, where each lane is one operation. Above
+the limit the reason is `floating-point lane limit`. The limit is for the time of a proof.
 
 ### Indexed loads and stores
 

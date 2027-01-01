@@ -134,7 +134,7 @@ class Production(Verdicts, unittest.TestCase):
         self.decided(REFUTED, *self.of("29A07.sign", REFUTED), *self.of("29A07.canonicalize", REFUTED))
 
     def test_29a08(self):
-        """The frozen historical pair has no format, so it has no verdict. The scalar pairs with a format have one."""
+        """The frozen historical pair has the type s16, which is IEEE half on AMDGPU."""
         self.refused("history_s16")
         self.decided(PROVED, "trip_f16", "trip_bf16")
         self.decided(REFUTED, "reverse_signaling_f16", "reverse_quiet_f16")

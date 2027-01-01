@@ -45,7 +45,7 @@ LEDGER = {
     "29D03": row(sites=["splat_split", "splat_merge", "splat_after_trip", "splat_split_after_trip", "splat_two_regions",
                             "splat_two_regions_split"]),
     "29D04": row(sites=["history_f16", "history_f16_reverse", "history_bf16", "history_bf16_reverse"], mathematics=["trip_lane"],
-                 refused=["no_format"]),
+                 refused=["untyped_trip"]),
     "29D05": row(["copy_f16_as_i16", "copy_i16_as_f16", "copy_f32_as_i32", "copy_v2f16_as_v2i16", "copy_neg_f16", "copy_quiets",
                   "copy_drops_sign", "store_neg_v2f16"], refused=["memory_two_formats", "volatile", "atomic"]),
     "29D06": row(["wide_load", "other_address", "align_raised"],

@@ -23,11 +23,12 @@ class Production(unittest.TestCase):
     def test_function_verdicts_and_strict_replay(self):
         """`gmir diff` decides each function, also with a conversion or G_FCANONICALIZE, and strict replay accepts the evidence.
 
-        The historical pair and the pairs of GAPS get no verdict, except those of native_report.NOW_DECIDED. The two commands recheck the
+        The historical pair has the type s16, which is IEEE half on AMDGPU. The pairs of GAPS get no verdict, except those of
+        native_report.NOW_DECIDED. The two commands recheck the
         library in the kernel, so one test uses one run for all pairs.
         """
         pairs = {**CASES, **BITS, **GAPS, "history": HISTORY}
-        expected = {**{n: x[2] for n, x in CASES.items()}, **{n: x[2] for n, x in BITS.items()},
+        expected = {"history": native_report.NOW_DECIDED["history_s16"] == "PROVED", **{n: x[2] for n, x in CASES.items()}, **{n: x[2] for n, x in BITS.items()},
                     **{n: want == "PROVED" for n, want in native_report.NOW_DECIDED.items() if n in GAPS}}
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
