@@ -149,7 +149,7 @@ def toolchain(name, solver=None, mode=0o700, checker=None):
 
 def repeated(name, answer):
     """The bridge for a run whose first replay gets this answer. With --no-cache, a replay sends a claim that Lean checked before."""
-    return bridge(name, f"""directory=$(dirname "$0")
+    env = bridge(name, f"""directory=$(dirname "$0")
 case "$*" in *" kernel "*)
   cat >"$directory/claim"
   key=$directory/$(sha256sum <"$directory/claim" | cut -c 1-64)
@@ -158,6 +158,9 @@ case "$*" in *" kernel "*)
   exec {sys.executable} "$@" <"$directory/claim" ;;
 esac
 exec {sys.executable} "$@\"""")
+    # Inject the failure into the first input. Concurrent workers can replay
+    # in either order and would also overwrite the shared claim file.
+    return dict(env, GMIR_JOBS="1")
 
 
 def observed(name, answer=""):
