@@ -244,7 +244,8 @@ struct Scalar {
   // Each access stays at its place in the independent programs. The DAG only
   // checks the interface.
   bool Straight = false;
-  // One access and its parts, see selectDivided.
+  // One access and its parts, or one store with other lanes. See
+  // selectDivided.
   bool Divided = false;
   unsigned VolatilePrefix = 0;
   bool Reads = false, FinalStore = false, OneSidedRead = false;

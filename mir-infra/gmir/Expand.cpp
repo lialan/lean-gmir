@@ -3241,6 +3241,17 @@ static std::optional<ExpandedPair::ObjectRows> takeInBounds(O &Facts,
   return Result;
 }
 
+// The number of lanes of the first store, as text. Empty for a scalar.
+static std::string storedLanes(const V &Endpoint) {
+  for (const auto &Row : array(object(obj(Endpoint), "facts"), "mi"))
+    if (str(obj(Row), "mnemonic") == "G_STORE") {
+      auto Type = str(obj(array(obj(Row), "memory")[0]), "llt");
+      auto [Lanes, Element] = StringRef(Type).split(" x ");
+      return Element.empty() ? std::string() : Lanes.str();
+    }
+  return {};
+}
+
 std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
   std::optional<std::vector<PlainAccess>> Sides[2];
   for (unsigned Side : {0u, 1u}) {
@@ -3254,16 +3265,23 @@ std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
   }
   bool Merge = Sides[1]->size() == 1;
   const auto &Whole = *Sides[Merge], &Parts = *Sides[!Merge];
-  if (Whole.size() != 1 || Parts.size() < 2 ||
-      !llvm::all_of(Parts,
-                    [&](const PlainAccess &A) {
-                      return A.Store == Whole[0].Store &&
-                             A.Bytes < Whole[0].Bytes &&
-                             A.Root == Parts[0].Root;
-                    }) ||
-      llvm::all_of(Parts, [&](const PlainAccess &A) {
-        return A.Offset == Parts[0].Offset;
-      }))
+  // One store of the same bytes, where the two values have other lanes. The
+  // claim compares the bytes in memory and not the lanes.
+  bool Regrouped = Whole.size() == 1 && Parts.size() == 1 && Whole[0].Store &&
+                   Parts[0].Store && Whole[0].Bytes == Parts[0].Bytes &&
+                   Whole[0].Offset == Parts[0].Offset &&
+                   storedLanes(P.old) != storedLanes(P.now);
+  if (!Regrouped &&
+      (Whole.size() != 1 || Parts.size() < 2 ||
+       !llvm::all_of(Parts,
+                     [&](const PlainAccess &A) {
+                       return A.Store == Whole[0].Store &&
+                              A.Bytes < Whole[0].Bytes &&
+                              A.Root == Parts[0].Root;
+                     }) ||
+       llvm::all_of(Parts, [&](const PlainAccess &A) {
+         return A.Offset == Parts[0].Offset;
+       })))
     return std::nullopt;
   ExpandedPair Result{P, {}, {}, {}, {}, {}};
   bool InBounds = false;
