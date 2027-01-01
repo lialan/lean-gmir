@@ -1200,7 +1200,7 @@ A certificate is a JSON file with the format `NativeRewrite/v1`, or
 | `binding` | The statement that the C++ driver made from the text. If the driver decided the rewrite as two functions, the field `interfaceTarget` has the fixed values of [the target facts](#programs-with-a-virtual-interface), and replay rejects a certificate with other values or without this field. |
 | `claim` | The Lean source of the proof or the counterexample |
 | `model` | The digests of the Lean sources of the model |
-| `result` | The status, for `LICENSED` the field `licence`, and for a counterexample the `witness` and the failing `output` |
+| `result` | The status, for `LICENSED` the field `licence`, and for a counterexample the `witness` and the failing `output`. An input of the `witness` that is poison is `["poison", knownZero, knownOne]`, and not a number. |
 
 If the claim has facts, the certificate has the field `premises` with the answer and its Lean proof in `claim`. An
 evidence directory of `gmir diff --interface` has this proof in `premises.lean`. Replay makes the proof

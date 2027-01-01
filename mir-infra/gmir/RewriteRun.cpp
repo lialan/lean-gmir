@@ -481,6 +481,34 @@ struct RewriteRun : ProofRun {
     return Status == "PROVED" || Status == "LICENSED" || Status == "REFUTED";
   }
 
+  // The query leaves out an input that is poison, because entryRegs gives
+  // poison to each register that is not in its list. Return one value for each
+  // input, or nothing if the list has another form.
+  static std::optional<A> choiceInputs(const A &Widths, const A &Entries) {
+    A Values;
+    for (const auto &Width : Widths) {
+      std::string Zero((integer(Width) + 3) / 4, '0');
+      Values.push_back(A{"poison", Zero, Zero});
+    }
+    std::optional<uint64_t> Last;
+    for (const auto &Input : Entries) {
+      const auto *Entry = Input.getAsArray();
+      const auto *Reg =
+          Entry && Entry->size() == 2 ? (*Entry)[1].getAsArray() : nullptr;
+      auto Number = Reg && Reg->size() == 2 ? (*Reg)[0].getAsUINT64()
+                                            : std::optional<uint64_t>();
+      if (!Number || *Number < EntryBase ||
+          *Number - EntryBase >= Widths.size() || (Last && *Number <= *Last))
+        return std::nullopt;
+      const auto &Width = Widths[*Number - EntryBase];
+      if ((*Entry)[0] != Width || !printedBits((*Reg)[1], integer(Width)))
+        return std::nullopt;
+      Last = Number;
+      Values[*Number - EntryBase] = (*Reg)[1];
+    }
+    return Values;
+  }
+
   // Why the text of a checked counterexample has no form that a report can
   // show, or an empty string. The steps after this check cannot fail on the
   // text.
@@ -496,21 +524,29 @@ struct RewriteRun : ProofRun {
     };
     if (Binding.getArray("effects")) {
       const auto *Inputs = Witness[0].getAsArray();
-      if (Inputs && !isFPChoiceProgram(Binding)) {
-        if (Inputs->size() != 2 || !(*Inputs)[1].getAsArray())
+      if (isFPChoiceProgram(Binding)) {
+        // Each input of this query has a value.
+        if (!Inputs || Inputs->size() < Widths.size())
+          return "wrong number of inputs";
+        for (auto [I, Input] : llvm::enumerate(*Inputs)) {
+          const auto *Entry = Input.getAsArray();
+          const auto *Reg =
+              Entry && Entry->size() == 2 ? (*Entry)[1].getAsArray() : nullptr;
+          if (!Reg || Reg->size() != 2 ||
+              !printedBits((*Reg)[1],
+                           I < Widths.size() ? integer(Widths[I]) : 256))
+            return "invalid bits of input " + std::to_string(I);
+        }
+      } else {
+        if (!Inputs || Inputs->size() != 2 || !(*Inputs)[0].getAsArray() ||
+            !(*Inputs)[1].getAsArray())
           return "no choices";
-        Inputs = (*Inputs)[0].getAsArray();
-      }
-      if (!Inputs || Inputs->size() < Widths.size())
-        return "wrong number of inputs";
-      for (auto [I, Input] : llvm::enumerate(*Inputs)) {
-        const auto *Entry = Input.getAsArray();
-        const auto *Reg =
-            Entry && Entry->size() == 2 ? (*Entry)[1].getAsArray() : nullptr;
-        if (!Reg || Reg->size() != 2 ||
-            !printedBits((*Reg)[1],
-                         I < Widths.size() ? integer(Widths[I]) : 256))
-          return "invalid bits of input " + std::to_string(I);
+        // The numbers of the claim must be the numbers of the inputs.
+        const auto &Used = array(Binding, "widths");
+        if (Used.size() > Widths.size() ||
+            !std::equal(Used.begin(), Used.end(), Widths.begin()) ||
+            !choiceInputs(Widths, arr((*Inputs)[0])))
+          return "invalid inputs";
       }
       const auto *Ends = Witness[1].getAsArray();
       if (!Ends || Ends->size() != 2)
@@ -582,10 +618,11 @@ struct RewriteRun : ProofRun {
       // A frozen value has its choices next to the inputs.
       if (!isFPChoiceProgram(Binding)) {
         Row["choices"] = A(arr((*Inputs)[1]));
-        Inputs = &arr((*Inputs)[0]);
+        Values = *choiceInputs(array(Form, "widths"), arr((*Inputs)[0]));
+      } else {
+        for (const auto &Input : *Inputs)
+          Values.push_back(arr(arr(Input)[1])[1]);
       }
-      for (const auto &Input : *Inputs)
-        Values.push_back(arr(arr(Input)[1])[1]);
       const auto &Old = arr(arr(Witness[1])[0]), &New = arr(arr(Witness[1])[1]);
       bool Returns = New[0] == "returns";
       for (auto [I, Left] : llvm::enumerate(arr(Old[2])))

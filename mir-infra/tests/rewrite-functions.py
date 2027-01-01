@@ -57,6 +57,8 @@ CASES = {
     "trap-nonzero": (BYTES + "pre defined(%x) && defined(%y)\npre nonzero(%y)\n" + TRAP, P),
     "freeze": ("%r:_(i8) = G_ADD %x(i8), %y(i8)\nret %r\n=>\n%s:_(i8) = G_ADD %x, %y\n%r:_(i8) = G_FREEZE %s\nret %r\n", P),
     "freeze-sub": ("%r:_(i8) = G_ADD %x(i8), %y(i8)\nret %r\n=>\n%s:_(i8) = G_SUB %x, %y\n%r:_(i8) = G_FREEZE %s\nret %r\n", R),
+    # Only a poison %x is a counterexample. The report names it, see the check of "freeze-removed" below.
+    "freeze-removed": (BYTES + "%r:_(i8) = G_FREEZE %x\nret %r\n=>\nret %x\n", R),
     # An annotation on an operand becomes a fact of the interface.
     "known": (BYTES + "%z:_(i8) = G_AND %x KnownBits:00000001, i8 1\n%r:_(i8) = G_UDIV %y, %z\nret %r\n=>\n"
               "%r:_(i8) = G_UDIV %y, i8 1\nret %r\n", P),
@@ -82,7 +84,7 @@ OPEN = {
 }
 # Forward and reverse status of a run with --equiv.
 EQUIV = {"float": (P, P), "divisor": (P, P), "divisor-signed": (R, R), "trap-nonzero": (P, P), "known": (P, R),
-         "freeze": (P, N), "minimum": (P, N)}
+         "freeze": (P, R), "freeze-removed": (R, P), "minimum": (P, N)}
 # The rewrite path decides these examples. Without the fields "witnessSearch" and "premises", which are newer, the report is
 # equal to the report of the driver before it had a second path.
 SAME = ("add-zero", "weak", "drop-nuw")
@@ -117,6 +119,10 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     assert rows["known-two"]["witness"][0][1] == 2, rows["known-two"]
     counterexample(rows["known-two"], [8] * 2, 1)
     assert rows["trap"]["witness"][0][1] == 0 and rows["trap"]["ends"] == {"old": "returns", "new": "undefined"}
+    # An input without a value is "poison" with its known bits, as in the rewrite path, and not a number.
+    (x, _), ((old, new),) = rows["freeze-removed"]["witness"]
+    assert x == ["poison", "00", "00"] and old is not None and new is None, rows["freeze-removed"]
+    assert rows["freeze-removed"]["counterexample"]["witness"]["%x"] == x, rows["freeze-removed"]
     # A poison divisor also has no result.
     assert len(rows["choice-trap"]["witness"][0]) == 3 and rows["choice-trap"]["ends"] == rows["trap"]["ends"]
     # The new side clears only the highest bit, so each witness has this bit.
@@ -127,6 +133,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         assert (row["status"], row["reason"], row.get("functionReason")) == (status, reason, other), (name, row)
         assert "path" not in row, (name, row)
     report = run("verify", *map(path, EQUIV), "--equiv", "--explain", "--output", "functions-equiv", code=0)
+    rows_equiv = dict(zip(EQUIV, report["results"], strict=True))
     for (name, sides), row in zip(EQUIV.items(), report["results"], strict=True):
         assert row["status"] == (R if R in sides else N if N in sides else P), (name, row)
         for side, status in zip(("forward", "reverse"), sides, strict=True):
@@ -136,6 +143,8 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
                 assert row[side]["explain"] == [], (name, row)
             else:
                 decided(row[side], status, name)
+    # The sum is poison if one input is poison, and a frozen sum has a value.
+    assert ["poison", "00", "00"] in rows_equiv["freeze"]["reverse"]["witness"][0], rows_equiv["freeze"]
     files = [Path(f"same-{name}.mir") for name in SAME]
     for name, file in zip(SAME, files, strict=True):
         file.write_text((examples / f"{name}.mir").read_text())
@@ -158,3 +167,11 @@ else:
         forged = Path("functions-forged.gmir")
         forged.write_text(json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n")
         assert "REPLAY_REJECTED" in run("replay", "--strict", forged, code=2), name
+    # The witness belongs to the evidence: a poison input cannot become a number, and no input can be missing.
+    saved = json.loads(Path("functions", rows["freeze-removed"]["certificate"]).read_text())
+    for inputs in ([0, saved["result"]["witness"][0][1]], saved["result"]["witness"][0][1:]):
+        forged = Path("functions-forged.gmir")
+        changed = json.loads(json.dumps(saved))
+        changed["result"]["witness"][0] = inputs
+        forged.write_text(json.dumps(changed, sort_keys=True, separators=(",", ":")) + "\n")
+        assert "REPLAY_REJECTED" in run("replay", "--strict", forged, code=2), inputs
