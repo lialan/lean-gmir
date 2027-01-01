@@ -732,6 +732,13 @@ struct RewriteRun : ProofRun {
       Row["reason"] = field(Binding, "reason");
       return Row;
     }
+    // Replay asks again, so an open direction has the same reason.
+    if (Kind == "Rule" && !Replay)
+      if (auto Problem = decodeProblem(opt, object(Binding, "dag"));
+          !Problem.empty()) {
+        Row["reason"] = std::move(Problem);
+        return Row;
+      }
     Row["reason"] = Binding.get("freeOrder")
                         ? undischarged(Binding)
                         : "neither proof nor counterexample checked";

@@ -56,6 +56,9 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse = false);
 O parseInterface(const Options &Opt, StringRef Text);
 // Select a library theorem or a word rule for the proof of a decoded rule.
 O selectRewriteProof(const Options &Opt, O Binding);
+// Why the decoder of selectRewriteProof rejects a rule, or no text. An error in
+// selectRewriteProof ends the process and with it a batch of files.
+std::string decodeProblem(const Options &Opt, const O &Dag);
 // A plain rewrite as two functions with a virtual interface.
 struct RewriteFunctions {
   // A feature that this form cannot state, or empty.

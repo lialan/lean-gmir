@@ -85,6 +85,41 @@ OPEN = {
 # Forward and reverse status of a run with --equiv.
 EQUIV = {"float": (P, P), "divisor": (P, P), "divisor-signed": (R, R), "trap-nonzero": (P, P), "known": (P, R),
          "freeze": (P, R), "freeze-removed": (R, P), "minimum": (P, N)}
+
+
+def chain(ty, count, other="%y"):
+    """A sum with one step for each register. The sides differ in the operands of the first step."""
+    steps = "".join(f"%a{k}:_({ty}) = G_ADD %a{k - 1}, {other or f'%a{k - 1}'}\n" for k in range(1, count))
+    sides = (f"%a0:_({ty}) = G_ADD {first}\n{steps}ret %a{count - 1}\n" for first in ("%x, %y", "%y, %x"))
+    return f"inputs %x:_({ty}), %y:_({ty})\n" + "=>\n".join(sides)
+
+
+def rule(what, count, limit):
+    return f"too many {what} in the rule of the two functions: {count}, the maximum is {limit}"
+
+
+SIZE = "too many instructions: the maximum is 64 scalar operations on both sides"
+BYTES16 = "unsupported vector type <16 x i8> at line 1: inputs %x:_(<16 x i8>)"
+NAMES = ", ".join(f"%x{k}" for k in range(17))
+# Files over a limit: text, reason of the rewrite path, reason of the function path or None. The decoder of the library
+# has limits that the function path does not have. Such a file must not stop the other files of a batch.
+LIMITS = {
+    "terms": (chain("i8", 9, None), "expression budget: more than 256 terms in one value, or more than 4096 terms in all results",
+              "the decoder of the library rejects the rule of the two functions: expression budget"),
+    "lanes": (chain("<16 x i8>", 3), BYTES16 + ", %y:_(<16 x i8>)", rule("input lanes", 32, 16)),
+    "steps": (chain("<4 x i8>", 17), SIZE, rule("scalar operations", 136, 64)),
+    "steps-wrong": (chain("<4 x i8>", 17).replace("G_ADD %y, %x", "G_SUB %x, %y"), SIZE, rule("scalar operations", 136, 64)),
+    "operations": (chain("i8", 65), SIZE, "large DAG without closed cuts"),
+    "inputs": (f"inputs {NAMES.replace(',', ':_(i8),')}:_(i8)\nret {NAMES}\n=>\nret {NAMES}\n",
+               "too many inputs or results: the maximum is 16 inputs and 64 results",
+               "interface size: the maximum is 16 inputs and 64 results"),
+    "results": ("inputs %x:_(<16 x i8>)\n" + "=>\n".join(["ret %x, %x, %x, %x, %x\n"] * 2), BYTES16, "rule interface limit"),
+    "width": (chain("i300", 1), "scalar width 300, the maximum is 256 at line 1: inputs %x:_(i300), %y:_(i300)",
+              "unsupported interface type i300"),
+    "facts": ("inputs %x:_(i16)\n" + "".join(f"pre urange(%x, 1, {k + 2})\n" for k in range(257)) + "ret %x\n=>\nret %x\n",
+              "too many guards: the maximum is 256 at line 258: pre urange(%x, 1, 258)", None),
+    "text": ("ret %x(s32)\n=>\nret %x\n;" + " " * 262144, "rewrite too large: the maximum is 262144 bytes", None),
+}
 # The rewrite path decides these examples. Without the fields "witnessSearch" and "premises", which are newer, the report is
 # equal to the report of the driver before it had a second path.
 SAME = ("add-zero", "weak", "drop-nuw")
@@ -145,6 +180,17 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
                 decided(row[side], status, name)
     # The sum is poison if one input is poison, and a frozen sum has a value.
     assert ["poison", "00", "00"] in rows_equiv["freeze"]["reverse"]["witness"][0], rows_equiv["freeze"]
+    # The first file runs before the library check and the others after it, in processes of their own.
+    for name, (text, *_) in LIMITS.items():
+        path(name).write_text(text)
+    names = ["terms", "float-sign", *list(LIMITS)[1:], "freeze"]
+    report = run("verify", *map(path, names), "--output", "functions-limits", code=0)
+    assert report["summary"]["discovered"] == len(names) == len(report["results"]), report["summary"]
+    for name, row in zip(names, report["results"], strict=True):
+        if name in CASES:
+            decided(row, CASES[name][1], name)
+        else:
+            assert (row["status"], row["reason"], row.get("functionReason")) == (U, *LIMITS[name][1:]), (name, row)
     files = [Path(f"same-{name}.mir") for name in SAME]
     for name, file in zip(SAME, files, strict=True):
         file.write_text((examples / f"{name}.mir").read_text())
@@ -152,7 +198,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     text = Path("functions-same/report.json").read_bytes()
     assert hashlib.sha256(text).hexdigest() == REPORT, text
 else:
-    for directory in ("functions", "functions-equiv"):
+    for directory in ("functions", "functions-equiv", "functions-limits"):
         answer = run("replay", "--strict", "--evidence", directory, code=0)
         assert answer["status"] == "ACCEPTED" and answer["libraryChecks"] == 1, answer
     # A certificate is valid for the text of its rewrite only.

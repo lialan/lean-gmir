@@ -59,8 +59,8 @@ class Legacy(unittest.TestCase):
         self.assertIn("UNSUPPORTED", row)
         self.assertIn("too many instructions", row)
         pad = "inputs %x:_(i32)\n\nret %x\n=>\nret %x\n"
-        row = json.dumps(self.verify(pad + ";" + " " * (65537 - len(pad) - 1)))
-        self.assertIn("INVALID_INPUT", row)
+        row = json.dumps(self.verify(pad + ";" + " " * (262145 - len(pad) - 1)))
+        self.assertIn("UNSUPPORTED", row)
         self.assertIn("rewrite too large", row)
 
 

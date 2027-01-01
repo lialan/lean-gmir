@@ -96,6 +96,10 @@ inline constexpr unsigned LaneInputLimit = 256, LaneNodeLimit = 4096;
 // The limits of one rule with vectors. decodeBounded (GMIR/Decode.lean) has the
 // same limit for the outputs.
 inline constexpr unsigned RuleNodeLimit = 256, RuleOutputLimit = 64;
+// The other limits of `decode` there. The search for a library theorem uses
+// it, also for the rule of a rewrite on the function path.
+inline constexpr unsigned DecodeInputLimit = 16, DecodeNodeLimit = 64,
+                          DecodeWidthLimit = 256, DecodeGuardLimit = 256;
 // The rule of one lane has at most RuleNodeLimit nodes.
 std::optional<O> laneRule(const O &Dag);
 void emitLanes(raw_ostream &S, const O &Rule, const O &Whole, bool Refute);

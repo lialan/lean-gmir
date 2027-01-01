@@ -468,7 +468,7 @@ functions, no blocks and no physical registers. To check a real MIR file, use
 | Vector floating point | `G_FNEG` and `G_FABS`. Other operations need one of the closed patterns in the [reference](reference.md). |
 | Division | If the divisor is not a constant, the rewrite path usually answers `UNSUPPORTED` with a reason that starts with `unsupported divisor`, and the second path can decide the file. A constant divisor must not be zero. A constant divisor in a vector division must also not be -1 for a signed division. |
 | Memory, calls, control flow | Not supported. For an instruction with a memory operand, the reason starts with `unsupported rewrite effect` and the opcode. |
-| Size | At most 16 inputs, 16 input lanes, 64 result lanes and 256 KiB of text. Usually at most 64 operations after the tool expands flags and vector lanes. |
+| Size | At most 16 inputs, 16 input lanes, 64 result lanes and 256 KiB of text. Usually at most 64 operations after the tool expands flags and vector lanes. A file over a limit is `UNSUPPORTED`, and the reason names the limit. If the second path describes the file with one rule, that rule also has at most 16 input lanes and 64 operations. |
 | Dead instructions | Not permitted. The result of each instruction must be used. |
 
 The `target` line permits operations that need a target. It accepts

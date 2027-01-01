@@ -451,9 +451,10 @@ unsigned rewriteWidth(StringRef Type, unsigned MaxWidth) {
     require(Type.consume_front("i") || Type.consume_front("s"),
             "expected scalar rewrite type instead of '" + Type + "'");
   unsigned W;
-  require(!Type.getAsInteger(10, W) && W && W <= MaxWidth,
-          "invalid scalar width " + Type + ", the maximum is " +
-              Twine(MaxWidth));
+  require(!Type.getAsInteger(10, W) && W, "invalid scalar width " + Type);
+  if (W > MaxWidth)
+    unsupportedRewrite(
+        ("scalar width " + Type + ", the maximum is " + Twine(MaxWidth)).str());
   return W;
 }
 
@@ -743,8 +744,9 @@ static std::string expandLiterals(StringRef Text, SourceMap &Map,
       // LLVM checks the kind of typed FP operands. The standalone
       // literal denotes an exact bit pattern, including NaN payloads.
       if (isFPBound(Head.rsplit(' ').second)) {
-        require(W == 16 || W == 32,
-                "unsupported floating bound width in " + Type);
+        if (W != 16 && W != 32)
+          unsupportedRewrite(
+              ("unsupported floating bound width in " + Type).str());
         auto Cast = Name + "fp";
         Result +=
             Cast + ":_(f" + std::to_string(W) + ") = G_BITCAST " + Name + "\n";
@@ -795,9 +797,11 @@ workerBatch(const Options &Opt, StringRef Method, A Items,
     auto Text = Locate ? Locate(I, Reason) : std::string();
     if (Text.empty())
       Text = locateDecodeError(Opt, Dag, Reason, Statement);
-    outs() << V(O{{"status", Unsupported ? "UNSUPPORTED" : "INVALID_INPUT"},
-                  {"reason", std::move(Text)}})
-           << '\n';
+    O Answer{{"status", Unsupported ? "UNSUPPORTED" : "INVALID_INPUT"},
+             {"reason", std::move(Text)}};
+    if (Opt.command == "verify")
+      Answer["file"] = Opt.source.string();
+    outs() << V(std::move(Answer)) << '\n';
     std::exit(Unsupported ? 3 : 2);
   }
   return Batch;
@@ -1844,11 +1848,10 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     if (Op == "G_VSCALE" || Op == "G_STEP_VECTOR")
       unsupportedRewrite("unsupported rewrite operation " + Op);
     bool LaneRead = GFX1100 && Op == "G_INTRINSIC_CONVERGENT";
-    require(!Defs.empty() && !flag(MI, "load") && !flag(MI, "store") &&
-                !flag(MI, "sideEffects") &&
-                flag(MI, "convergent") == LaneRead && !flag(MI, "bundlePred") &&
-                !flag(MI, "bundleSucc"),
-            "unsupported rewrite effect " + Op);
+    if (Defs.empty() || flag(MI, "load") || flag(MI, "store") ||
+        flag(MI, "sideEffects") || flag(MI, "convergent") != LaneRead ||
+        flag(MI, "bundlePred") || flag(MI, "bundleSucc"))
+      unsupportedRewrite("unsupported rewrite effect " + Op);
     A Widths, Args, Groups;
     auto Result =
         rewriteShape(Side.Types.at(*Defs.front().getAsString()), MaxWidth);
@@ -1879,10 +1882,9 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     for (const auto &Operand : Operands) {
       const auto &MO = obj(Operand);
       if (auto Name = MO.getString("register")) {
-        require(!flag(MO, "implicit") && !flag(MO, "undef") &&
-                    !num(MO, "sub") && !flag(MO, "internal") &&
-                    !MO.get("tiedTo"),
-                "unsupported register operand");
+        if (flag(MO, "implicit") || flag(MO, "undef") || num(MO, "sub") ||
+            flag(MO, "internal") || MO.get("tiedTo"))
+          unsupportedRewrite("unsupported register operand");
         if (!flag(MO, "def")) {
           require(Values.count(*Name), "unbound rewrite operand " + *Name);
           if (MaskExtensions.count(*Name)) {
@@ -1895,19 +1897,20 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           Args.push_back(Values.at(*Name).front());
         }
       } else {
-        require((Op == "G_SHUFFLE_VECTOR" && MO.getArray("shuffleMask") &&
-                 num(MO, "operand") == 3 && !num(MO, "targetFlags")) ||
-                    ((Op == "G_INTRINSIC" || LaneRead) &&
-                     MO.getString("intrinsic") &&
-                     MO.getInteger("intrinsicID") && !num(MO, "targetFlags") &&
-                     num(MO, "operand") == 1) ||
-                    (Op == "G_CONSTANT" && MO.getString("bits")) ||
-                    (Op == "G_ICMP" && MO.getString("integerPredicate")) ||
-                    (Op == "G_FCMP" && MO.getInteger("predicate")) ||
-                    ((Op == "G_SEXT_INREG" || isAssertion(Op) || HasImmediate ||
-                      isFixedDivision(Op)) &&
-                     MO.getString("imm")),
-                "unsupported rewrite operand " + Op);
+        bool Known =
+            (Op == "G_SHUFFLE_VECTOR" && MO.getArray("shuffleMask") &&
+             num(MO, "operand") == 3 && !num(MO, "targetFlags")) ||
+            ((Op == "G_INTRINSIC" || LaneRead) && MO.getString("intrinsic") &&
+             MO.getInteger("intrinsicID") && !num(MO, "targetFlags") &&
+             num(MO, "operand") == 1) ||
+            (Op == "G_CONSTANT" && MO.getString("bits")) ||
+            (Op == "G_ICMP" && MO.getString("integerPredicate")) ||
+            (Op == "G_FCMP" && MO.getInteger("predicate")) ||
+            ((Op == "G_SEXT_INREG" || isAssertion(Op) || HasImmediate ||
+              isFixedDivision(Op)) &&
+             MO.getString("imm"));
+        if (!Known)
+          unsupportedRewrite("unsupported rewrite operand " + Op);
       }
     }
     V Ref(nullptr);
@@ -2053,12 +2056,11 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
         (Args.size() != 2 || Args[1] != V(A{"lit", 64, "ffff000000000000"})))
       unsupportedRewrite("observable G_ANYEXT");
     Buffer |= llvm::is_contained(ArgTypes, "p8");
-    if (Buffer)
-      require(Result.Count == 1 && llvm::all_of(Groups,
-                                                [](const V &Group) {
-                                                  return arr(Group).size() == 1;
-                                                }),
-              "unsupported buffer vector");
+    if (Buffer &&
+        (Result.Count != 1 || llvm::any_of(Groups, [](const V &Group) {
+           return arr(Group).size() != 1;
+         })))
+      unsupportedRewrite("unsupported buffer vector");
     if (!Buffer && (HasPointerResult || llvm::any_of(ArgTypes, isPointer) ||
                     Op == "G_PTR_ADD" || Op == "G_PTRMASK" ||
                     Op == "G_INTTOPTR" || Op == "G_PTRTOINT")) {
@@ -2265,9 +2267,9 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     } else {
       auto Code = scalarOp(MI);
       unsigned Flags = num(MI, "flags");
-      require(!Code.empty() && StringRef(Op).starts_with("G_") &&
-                  Op != "G_IMPLICIT_DEF" && Op != "G_FREEZE",
-              "unsupported standalone operation " + Op);
+      if (Code.empty() || !StringRef(Op).starts_with("G_") ||
+          Op == "G_IMPLICIT_DEF" || Op == "G_FREEZE")
+        unsupportedRewrite("unsupported standalone operation " + Op);
       // Standalone rewrites do not inherit legalization flags.
       require(Op != "G_OR" || !(num(MI, "flags") & MachineInstr::FmNoNans),
               "invalid floating-point flag on integer OR");
@@ -2769,6 +2771,58 @@ static O selectRewriteProof(const Options &Opt, O Binding,
   return Binding;
 }
 
+// Check each limit of decodeBounded (GMIR/Decode.lean) before the decoder does,
+// because it gives no number. Only the budget for terms is left to it.
+static std::string decodeLimit(const O &Dag) {
+  auto Over = [](StringRef What, size_t Count, unsigned Limit) {
+    return Count <= Limit ? std::string()
+                          : ("too many " + What +
+                             " in the rule of the two "
+                             "functions: " +
+                             Twine(Count) + ", the maximum is " + Twine(Limit))
+                                .str();
+  };
+  unsigned Widest = 0;
+  auto Visit = [&](const V &Ref) {
+    const auto &Item = arr(Ref);
+    if (Item[0] != "n")
+      Widest = std::max(Widest, integer(Item[Item[0] == "lit" ? 1 : 2]));
+  };
+  for (const auto &Width : array(Dag, "inputs"))
+    Widest = std::max(Widest, integer(Width));
+  for (const auto &Node : array(Dag, "nodes")) {
+    for (const auto &Width : arr(arr(Node)[1]))
+      Widest = std::max(Widest, integer(Width));
+    llvm::for_each(arr(arr(Node)[2]), Visit);
+  }
+  for (const auto &Output : array(Dag, "outputs"))
+    llvm::for_each(arr(Output), Visit);
+  size_t Facts = 1;
+  for (const auto *Guard = &field(Dag, "guard"); arr(*Guard)[0] == "and";
+       Guard = &arr(*Guard)[2])
+    ++Facts;
+  for (auto Text :
+       {Over("input lanes", array(Dag, "inputs").size(), DecodeInputLimit),
+        Over("scalar operations", array(Dag, "nodes").size(), DecodeNodeLimit),
+        Over("result lanes", array(Dag, "outputs").size(), RuleOutputLimit),
+        Over("facts", Facts, DecodeGuardLimit),
+        Over("bits of one scalar", Widest, DecodeWidthLimit)})
+    if (!Text.empty())
+      return Text;
+  return {};
+}
+
+std::string decodeProblem(const Options &Opt, const O &Dag) {
+  if (auto Limit = decodeLimit(Dag); !Limit.empty())
+    return Limit;
+  auto Reply = askWorker(Opt, "validate", A{O{{"dag", O(Dag)}}});
+  const auto &Row = obj(arr(Reply).front());
+  if (!Row.get("diagnostic"))
+    return {};
+  return "the decoder of the library rejects the rule of the two functions: " +
+         str(Row, "reason");
+}
+
 O selectRewriteProof(const Options &Opt, O Binding) {
   // A function binding has no source map for the scalar rewrite decoder.
   return selectRewriteProof(Opt, std::move(Binding), {});
@@ -2793,8 +2847,9 @@ static SourcePlaces canonicalPlaces(const Canonical &Graph,
 // for each side before interning the observable DAG, just as for MIR input.
 static O bindJSONRewrite(StringRef Text, bool Reverse,
                          SourcePlaces &Statement) {
-  require(Text.size() <= 65536,
-          "rewrite too large: the maximum is 65536 bytes");
+  if (Text.size() > 65536)
+    unsupportedRewrite("rewrite too large: the maximum is 65536 bytes for the "
+                       "JSON form");
   // Clear the place before the caller starts the worker.
   DiagnosticPlace Scope;
   // LLVM JSON retains only the last duplicate member. This grammar contains
@@ -2814,8 +2869,8 @@ static O bindJSONRewrite(StringRef Text, bool Reverse,
     } else if (C == '"') {
       Quoted = !Quoted;
     } else if (!Quoted) {
-      if (C == '[' || C == '{')
-        require(++Depth <= 264, "rewrite nesting: more than 264 levels");
+      if ((C == '[' || C == '{') && ++Depth > 264)
+        unsupportedRewrite("rewrite nesting: more than 264 levels");
       if (C == ']' || C == '}')
         require(Depth-- != 0, "rewrite delimiters: unexpected bracket");
       if (C == ':')
@@ -2920,6 +2975,11 @@ static O bindJSONRewrite(StringRef Text, bool Reverse,
       Place.Opcode = Op.str();
       Place.use();
       const auto &Results = arr(Stmt[2]);
+      // Only these two opcodes have a free number of registers.
+      if ((Op == "G_UNMERGE_VALUES" && Results.size() > 64) ||
+          (Op == "G_MERGE_VALUES" && arr(Stmt[3]).size() > 64))
+        unsupportedRewrite("too many registers: the maximum is 64 in one "
+                           "instruction");
       require(!Results.empty() && Results.size() <= 64 &&
                   arr(Stmt[3]).size() <= (Op == "G_MERGE_VALUES" ? 64 : 8),
               "instruction shape: expected 1 to 64 results and at most " +
@@ -3041,9 +3101,9 @@ static O bindJSONRewrite(StringRef Text, bool Reverse,
 
 static O bindRewrite(const Options &Opt, StringRef Text, bool Reverse,
                      SourcePlaces &Statement) {
-  require(Text.size() <= 262144 && !Text.contains('\0'),
-          "invalid rewrite size or encoding: expected at most 262144 bytes "
-          "without a NUL byte");
+  require(!Text.contains('\0'), "invalid rewrite encoding: a NUL byte");
+  if (Text.size() > 262144)
+    unsupportedRewrite("rewrite too large: the maximum is 262144 bytes");
   DiagnosticPlace Scope;
   SourceMap Map(Text);
   if (Text.ltrim().starts_with("{")) {
@@ -3091,8 +3151,9 @@ static O bindRewrite(const Options &Opt, StringRef Text, bool Reverse,
            << '\n';
     std::exit(3);
   }
-  require(Rule.Inputs.size() <= 16 && Rule.Sides[0].Returns.size() <= 64,
-          "unsupported rewrite size: the maximum is 16 inputs and 64 results");
+  if (Rule.Inputs.size() > 16 || Rule.Sides[0].Returns.size() > 64)
+    unsupportedRewrite("too many inputs or results: the maximum is 16 inputs "
+                       "and 64 results");
   if (Rule.Frozen && (!Rule.Conditions.empty() || !Rule.Target.empty()))
     unsupportedRewrite("guarded or target-dependent freeze: G_FREEZE permits "
                        "no pre facts and no target line");
@@ -3266,8 +3327,10 @@ static O bindRewrite(const Options &Opt, StringRef Text, bool Reverse,
                        " input lanes, the maximum is 16");
   // Change the ordered roots before computing conversion partners. Swapping
   // the canonical DAG afterwards would lose independent NaN choices.
-  require(Results[0].size() == Results[1].size() && Results[0].size() <= 64,
-          "rewrite output size: the maximum is 64 result lanes");
+  require(Results[0].size() == Results[1].size(),
+          "rewrite output size: the sides have different result lanes");
+  if (Results[0].size() > 64)
+    unsupportedRewrite("too many result lanes: the maximum is 64");
   if (Reverse)
     std::swap(Results[0], Results[1]);
   for (const auto &[Old, New] : llvm::zip_equal(Results[0], Results[1]))
@@ -3318,8 +3381,9 @@ static O bindRewrite(const Options &Opt, StringRef Text, bool Reverse,
   }
   Canonical Graph{Nodes};
   auto Dag = Graph.dag(Widths, Roots);
-  require(array(obj(Dag), "nodes").size() <= 64,
-          "rewrite node limit: more than 64 scalar operations");
+  if (array(obj(Dag), "nodes").size() > 64)
+    unsupportedRewrite("too many instructions: the maximum is 64 scalar "
+                       "operations on both sides");
   Statement = canonicalPlaces(Graph, Places.Nodes);
   Statement.Facts = std::move(Places.Facts);
   (*Dag.getAsObject())["guard"] = std::move(Guard);
@@ -3482,8 +3546,9 @@ RewriteFunctions rewriteFunctions(StringRef Text) {
     Result.Declined = Reason.str();
     return Result;
   };
-  require(Text.size() <= 262144 && !Text.contains('\0'),
-          "invalid rewrite size or encoding");
+  require(!Text.contains('\0'), "invalid rewrite encoding: a NUL byte");
+  if (Text.size() > 262144)
+    return Decline("rewrite too large");
   auto Form = Text.ltrim();
   if (Form.starts_with("{") || Form.starts_with("interleave ") ||
       Form.starts_with("banks aarch64") || Form.starts_with("fp32 ieee\n") ||

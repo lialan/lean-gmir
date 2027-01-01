@@ -34,6 +34,16 @@ def classes(ty, fact):
             f"or f64 at line 2: pre {fact}")
 
 
+def chain(count):
+    lines = "".join(f"%a{k}:_(i32) = G_ADD %{f'a{k - 1}' if k else 'x'}, i32 1\n" for k in range(count))
+    return f"inputs %x:_(i32)\n\n{lines}ret %a{count - 1}\n=>\nret %x\n"
+
+
+def many(count):
+    names = [f"%x{k}" for k in range(count)]
+    return f"inputs {', '.join(name + ':_(i8)' for name in names)}\n" + both(f"ret {', '.join(names)}\n")
+
+
 # Name: (text, status, reason).
 cases = {
     # LLVM requires the immediate of these opcodes. No register replaces it.
@@ -96,6 +106,24 @@ cases = {
                 "unsupported divisor: G_UDIV with operand types i32, i32 and result type i32 at line 2"),
     "guard": ("inputs %x:_(i8)\npre %x nonzero\npre signbits(%x, 9)\nret %x\n=>\nret %x\n", "INVALID_INPUT",
               "invalid sign bit count at line 3: pre signbits(%x, 9)"),
+    # These files are well formed, but they are over a limit of the tool.
+    "operations": (chain(65), "UNSUPPORTED", "too many instructions: the maximum is 64 scalar operations on both sides"),
+    "inputs": (many(17), "UNSUPPORTED", "too many inputs or results: the maximum is 16 inputs and 64 results"),
+    "width": (both("%r:_(i300) = G_ADD %x(i300), %y(i300)\nret %r\n"), "UNSUPPORTED",
+              "scalar width 300, the maximum is 256 at line 1: %r:_(i300) = G_ADD %x(i300), %y(i300)"),
+    "zero-width": (both("%r:_(i0) = G_ADD %x(i0), %y(i0)\nret %r\n"), "INVALID_INPUT",
+                   "invalid scalar width 0 at line 1: %r:_(i0) = G_ADD %x(i0), %y(i0)"),
+    "text": ("ret %x(s32)\n=>\nret %x\n;" + " " * 262144, "UNSUPPORTED", "rewrite too large: the maximum is 262144 bytes"),
+    "json-text": (statements([], "%x") + " " * 65536, "UNSUPPORTED",
+                  "rewrite too large: the maximum is 65536 bytes for the JSON form"),
+    "json-results": (json.dumps(dict(inputs=[["%x", 65]], guard=["true"], source=[["%m", "G_UNMERGE_VALUES", [1] * 65, ["%x"]]],
+                                     target=[], outputs=[["%m.0", ["lit", 1, "0"]]])), "UNSUPPORTED",
+                     "too many registers: the maximum is 64 in one instruction: G_UNMERGE_VALUES in source statement 1"),
+    # An unknown name is an error in the file and not a limit.
+    "value-fact": ("ret %x(i32) NewFact:1\n=>\nret %x\n", "INVALID_INPUT",
+                   "unsupported value fact NewFact at line 1: ret %x(i32) NewFact:1"),
+    "guard-name": ("inputs %x:_(i8)\npre frob(%x, 1)\nret %x\n=>\nret %x\n", "INVALID_INPUT",
+                   "unsupported guard frob at line 2: pre frob(%x, 1)"),
     # A bfloat infinity is 0x7f80. The class test in Lean reads 16 bits as IEEE half, where 0x7f80 is a NaN.
     "class-bfloat": ("inputs %x:_(bf16)\npre fpclasses(%x, 516)\n%b:_(i16) = G_BITCAST %x(bf16)\n"
                      "%m:_(i16) = G_AND %b, i16 0x7fff\n%r:_(i1) = G_ICMP intpred(eq), %m(i16), i16 0x7f80\nret %r\n"
