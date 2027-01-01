@@ -3703,10 +3703,13 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       PickWitnesses.push_back(A{"lit", Width, std::string(Width / 4, 'f')});
       continue;
     }
-    if (s.CoinWidths.empty() || s.CoinWidths[I % s.CoinWidths.size()] != Width)
+    // Legalization widens a pick. The low bits of the wider coin are also an
+    // arbitrary word. Lean checks each use of this candidate witness.
+    unsigned Coin = s.CoinWidths.empty() ? 0 : I % s.CoinWidths.size();
+    if (s.CoinWidths.empty() || integer(s.CoinWidths[Coin]) < Width)
       return gap("incompatible choice sites");
     PickWitnesses.push_back(
-        A{"in", s.inputs.size() + I % s.CoinWidths.size(), Width});
+        A{"in", s.inputs.size() + Coin, s.CoinWidths[Coin]});
   }
   // The interface already fixes the type of each result.
   if (AArch64 && !Interface && !s.ReturnOp.empty() &&

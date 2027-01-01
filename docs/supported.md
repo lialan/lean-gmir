@@ -592,6 +592,9 @@ These limits also apply:
   poison lane does not change the other lanes. An integral pointer gives and takes its bits in the same way as `G_PTRTOINT`
   and `G_INTTOPTR`, if the function has no memory access. If the register and the field are both pointers, the field must be
   one or more complete lanes of the same address space. If not, the reason is `pointer field in another pointer`.
+- **Undefined values of another width.** A `G_IMPLICIT_DEF` of the old side can get the low bits of a wider
+  `G_IMPLICIT_DEF` of the new side. Lean proves the complete function for this choice. If the matching
+  `G_IMPLICIT_DEF` of the new side is narrower, or if there is none, the reason is `incompatible choice sites`.
 - **Flags of `G_PTR_ADD`.** `nuw` has its full meaning, the same as `nuw` on `G_ADD`: the result is poison if the
   unsigned sum of the address and the offset wraps. A function with floating-point operations refuses it. `nusw` and `inbounds` have a model for one pointer in a function
   with one block and without a memory access, a call, an undefined value or a virtual interface. `inbounds` also has a model for

@@ -1,4 +1,4 @@
-"""Check G_EXTRACT and G_INSERT for fields that are not complete lanes and for pointers."""
+"""Check G_EXTRACT and G_INSERT for fields that are not complete lanes, for pointers, and for choices of another width."""
 import json
 from pathlib import Path
 import subprocess
@@ -139,6 +139,29 @@ OPEN = {
     "other_space": ({"x": "p0"}, "p3", extract("p3", "p0", 0), "pointer field in another pointer"),
     "pointer_cross": ({"w": "<2 x p0>", "q": "p0"}, "<2 x p0>", insert("<2 x p0>", "p0", 32, "w", "q"), "pointer field in another pointer"),
 }
+PICK = "%{}:_({}) = G_IMPLICIT_DEF"
+
+
+def pair(first, second):
+    return f"%r:_(<2 x s32>) = G_BUILD_VECTOR %{first}(s32), %{second}"
+
+
+# A wider pick of the new side gives narrower picks of the old side.
+PICKS = {
+    "lanes_from_word": ({}, "<2 x s32>", [PICK.format("u", "<2 x s8>"), "%r:_(<2 x s32>) = G_ANYEXT %u(<2 x s8>)"],
+                        [PICK.format("d", "s32"), pair("d", "d")]),
+    "lanes_from_lanes": ({}, "<2 x s32>", [PICK.format("u", "<2 x s8>"), "%r:_(<2 x s32>) = G_ANYEXT %u(<2 x s8>)"],
+                         [PICK.format("r", "<2 x s32>")]),
+}
+NARROW = [PICK.format("u", "<2 x s8>"), "%r:_(<2 x s32>) = G_ZEXT %u(<2 x s8>)"]
+SHARED = [PICK.format("u", "<2 x s8>"), "%a:_(s8), %b:_(s8) = G_UNMERGE_VALUES %u(<2 x s8>)", "%c:_(s32) = G_ZEXT %a(s8)", pair("c", "c")]
+MASK = ["%m:_(s32) = G_CONSTANT i32 255", "%c:_(s32) = G_AND %d, %m", "%f:_(s32) = G_AND %e, %m", pair("c", "f")]
+PICKS_WRONG = {
+    # The old side has zeros in the high bits.
+    "high_bits": ({}, "<2 x s32>", NARROW, [PICK.format("r", "<2 x s32>")]),
+    # One choice of the old side cannot give two independent choices.
+    "shared_choice": ({}, "<2 x s32>", SHARED, [PICK.format("d", "s32"), PICK.format("e", "s32"), *MASK]),
+}
 SIZES = {"s32": 1, "p3": 1, "<2 x s16>": 1, "s64": 2, "p0": 2, V: 2, "<2 x s32>": 2, Q: 4, W: 4, "<2 x p0>": 4}
 
 
@@ -170,11 +193,14 @@ def diff(cases, out, codes):
 
 
 if sys.argv[1] == "prove":
-    for name, row in diff(RIGHT, "fields-right", {0}).items():
-        assert (row["status"], row["scope"], row["direction"]) == ("PROVED", "Function", "new_refines_old"), (name, row)
+    for cases, out in ((RIGHT, "fields-right"), (PICKS, "fields-picks")):
+        for name, row in diff(cases, out, {0}).items():
+            assert (row["status"], row["scope"], row["direction"]) == ("PROVED", "Function", "new_refines_old"), (name, row)
     wrong = {name: (inputs, result, old, WRONG[name]) for name, (inputs, result, old, _) in RIGHT.items()}
     for name, row in diff(wrong, "fields-wrong", {4}).items():
         assert (row["status"], row["scope"]) == ("REFUTED", "Function"), (name, row)
+    for name, row in diff(PICKS_WRONG, "fields-picks-wrong", {3, 4, 5, 6}).items():
+        assert row["status"] in ("REFUTED", "UNKNOWN", "UNSUPPORTED"), (name, row)
     changed = {name: (inputs, result, body, [*body, "%n:_(s32) = G_CONSTANT i32 0"])
                for name, (inputs, result, body, _) in OPEN.items()}
     for name, row in diff(changed, "fields-open", {3}).items():
@@ -183,6 +209,6 @@ if sys.argv[1] == "prove":
     past = {"past": ({"x": V, "b": "s32"}, V, insert(V, "s32", 48), insert(V, "s32", 32))}
     print(diff(past, "fields-past", {2, 3}))
 else:
-    for path in ("fields-right", "fields-wrong"):
+    for path in ("fields-right", "fields-picks", "fields-wrong"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", path]))
         assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
