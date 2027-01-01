@@ -426,7 +426,12 @@ struct PassRun : ProofRun {
       row["reason"] = "unconstrained equal ranges of G_MEMCPY_INLINE";
       return "UNKNOWN";
     }
-    if (const auto *Sites = binding.getArray("approximate"); Sites && reverse) {
+    // LLVM does not give the result of the device either, so an old site with it
+    // has no value.
+    const auto *Sites = binding.getArray("approximate");
+    if (!Sites)
+      Sites = binding.getArray("deviceResult");
+    if (Sites && reverse) {
       require(!recorded, "cannot replay an approximate operation of the old "
                          "side");
       row["reason"] = "unconstrained result of " +
@@ -480,7 +485,8 @@ struct PassRun : ProofRun {
       // The same is true for one selected order of a reduction.
       if (binding.get("freeOrder") || binding.get("openRanges"))
         return false;
-      // The model has more results than the device.
+      // The model has more results than the device. A "deviceResult" is one of
+      // the permitted results, so its counterexample is right for both models.
       if (binding.get("approximate"))
         return false;
       const auto *Atomics = binding.getObject("atomics");
@@ -1552,7 +1558,7 @@ struct PassRun : ProofRun {
         row["reason"] = str(obj(binding), "reason");
       for (const auto *Key :
            {"ldsSize", "workitemX", "frexp", "opaque", "freeOrder",
-            "openRanges", "copies", "atomics", "approximate"})
+            "openRanges", "copies", "atomics", "approximate", "deviceResult"})
         if (const auto *Context = obj(binding).get(Key))
           row[Key] = *Context;
       // The names of the operations and the limits of a launch are not in the

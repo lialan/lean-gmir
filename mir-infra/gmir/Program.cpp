@@ -813,7 +813,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                      isAssertion(g.nodes[i].op);
     // Keep both operands of an FP choice. The number-only specialization
     // is justified separately for the restricted median profile.
-    auto Opcode = FP ? fpProgramOp(mi) : scalarOp(g, i);
+    auto Opcode = FP ? fpProgramOp(g, i) : scalarOp(g, i);
     if (auto Exact = exactProduct(mi); !Exact.empty())
       Opcode = std::move(Exact);
     if (NEONPred)

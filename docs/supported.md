@@ -1379,9 +1379,13 @@ These opcodes have a full meaning. The three columns are the function path of
 - **`G_AMDGPU_RCP_IFLAG`.** LLVM gives a limit of the error but not the result of the device. So a proof must hold for each
   result in the limit, and two instructions with one operand can have different results. If the operand or its reciprocal
   can be denormal, or if the operand is negative, zero or not finite, each result is possible. The report has the field
-  `approximate`. There is no counterexample, so a wrong lowering is `UNKNOWN`. The lowering of a `G_UDIV` or
-  `G_UREM` is `UNKNOWN` too. With the opcode on the old side, or with an instruction flag, the function has no such model. It can
-  still be in the [preservation tier](#operations-without-a-bit-exact-meaning).
+  `approximate`. There is no counterexample, so a wrong lowering is `UNKNOWN`. With the opcode on the old side, or with an
+  instruction flag, the function has no such model. It can still be in the
+  [preservation tier](#operations-without-a-bit-exact-meaning).
+- **`G_AMDGPU_RCP_IFLAG` on `gfx1100` and `gfx1201`.** If the operand is the result of an integer conversion, the result is the
+  one of the device. rocjitsu has a model that was compared with each normalized operand on these two devices, and
+  `GMIR/DeviceReciprocal.lean` has its table. Each of these results is also in the limit of 1 ulp. The report has the field
+  `deviceResult` in place of `approximate`. Another CPU has no such comparison, and it keeps the limit.
 - **`G_AMDGPU_MAD_U64_U32`.** The model is `G_UADDO` of the third operand and the product of the two extended operands. The
   operands are scalar. An instruction flag gives `UNSUPPORTED`.
 - **The floating-point intrinsics.** These limits are for the full meaning. A function outside them can still be in the

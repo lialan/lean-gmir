@@ -75,10 +75,12 @@ to the quoted text.
 
 These parts follow definitions of `lean-rj-arith`, at the commit
 `30ccaa4bfec9b91752ea7ec1a473c90ba8d68914`. This project wrote them with its own number format and its own operations.
+`GMIR/DeviceReciprocal.lean` is different: its tables and definitions are a copy.
 
 | Path | Derived from |
 | --- | --- |
 | `GMIR/FPFused.lean`, `FPFormat.divFmas` | `divisionFmas` in `RjArith/Amdgpu/Fp/Div.lean` |
+| `GMIR/DeviceReciprocal.lean`, the definitions `rcpF32Bits`, `rcpNormalizedBits`, `rcpPolynomial`, `correctBucketed`, `lowerBound`, `roundEven` and the three tables | the same names in `RjArith/Amdgpu/Math/Models.lean` and `RjArith/Amdgpu/Math/Tables.lean` |
 | `mir-infra/gmir/Expand.cpp`, the functions `divisionScale`, `divisionSum` and `divisionFixup` | `divisionScale`, `divisionFmas` and `fixupValue` in `RjArith/Amdgpu/Fp/Div.lean` |
 | `mir-infra/gmir/Expand.cpp`, the function `legacyProduct` | `legacyMulValue` in `RjArith/Amdgpu/Fp/Legacy.lean` |
 | `mir-infra/gmir/Expand.cpp`, the function `fraction` | `looseValue` in `RjArith/Amdgpu/Math/Unary.lean` and `fract` in `RjArith/Amdgpu/Fp/Fp64.lean` |

@@ -266,6 +266,25 @@ std::string fpProgramOp(const O &MI) {
   return Op;
 }
 
+// rocjitsu has a model of the reciprocal that was compared with each normalized
+// operand on these devices ("captured on physical gfx1100 and gfx1201",
+// math/rcp_model.h). Other CPUs of the same generations have no such statement.
+// The quiet bit of a NaN result depends on the IEEE mode. So the operand must
+// be the result of an integer conversion, which is not a NaN.
+static bool hasDeviceResult(const Graph &G, const Node &N) {
+  return isReciprocal(N.op) &&
+         is_contained({"gfx1100", "gfx1201"}, str(G.facts, "cpu")) &&
+         N.inputs.size() == 1 && N.inputs[0].def < G.nodes.size() &&
+         isIntToFP(G.nodes[N.inputs[0].def].op);
+}
+
+std::string fpProgramOp(const Graph &G, unsigned I) {
+  auto Op = fpProgramOp(G.mi(I));
+  if (!Op.empty() && hasDeviceResult(G, G.nodes[I]))
+    Op += DeviceResult;
+  return Op;
+}
+
 std::string scalarOp(const O &MI) {
   auto Op = str(MI, "mnemonic");
   unsigned Flags = num(MI, "flags");

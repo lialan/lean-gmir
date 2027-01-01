@@ -633,7 +633,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
          flag(mi, "call") || flag(mi, "convergent") ||
          flag(mi, "mayRaiseFPException") || n.inputs.size() + 1 != a.size()))
       return fail("unsupported implicit observation");
-    auto op = FPProgram ? fpProgramOp(mi) : scalarOp(g, i);
+    auto op = FPProgram ? fpProgramOp(g, i) : scalarOp(g, i);
     if (auto Exact = exactProduct(mi); ProvesRange && !Exact.empty()) {
       op = std::move(Exact);
       Ranged.insert(n.op);

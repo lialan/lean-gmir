@@ -171,6 +171,12 @@ inline bool isIntegerMedian(StringRef Op) {
 }
 // An approximate operation. GMIR/FPReciprocal.lean has the permitted results.
 inline bool isReciprocal(StringRef Op) { return Op == "G_AMDGPU_RCP_IFLAG"; }
+// The same operation with the exact result of the device
+// (GMIR/DeviceReciprocal.lean). This is a suffix of the program operation.
+constexpr StringLiteral DeviceResult = "!device";
+inline bool isDeviceReciprocal(StringRef Op) {
+  return Op.consume_back(DeviceResult) && isReciprocal(Op);
+}
 // The byte that G_AMDGPU_CVT_F32_UBYTE0 to UBYTE3 converts to binary32.
 inline std::optional<unsigned> convertedByte(StringRef Op) {
   unsigned Byte;
@@ -198,6 +204,8 @@ StringRef fpPredicateName(unsigned Pred);
 std::optional<unsigned> neonFPredicate(StringRef Op);
 std::string scalarOp(const O &MI);
 std::string fpProgramOp(const O &MI);
+// The same, with the facts of the function for an operation that needs them.
+std::string fpProgramOp(const Graph &, unsigned);
 unsigned allowedFPClasses(StringRef Flags);
 std::string scalarOp(const Graph &, unsigned);
 V appendScalar(A &, StringRef, const A &, const A &);

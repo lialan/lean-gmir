@@ -1102,15 +1102,16 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
               {"widths", std::move(s.inputs)},
               {"exit", left},
               {"effects", std::move(Programs)}};
-    // A kept operation of the preservation tier has no model here.
-    if (auto Site =
-            llvm::find_if(now.nodes,
-                          [&now](const Node &N) {
-                            return isReciprocal(N.op) &&
-                                   !now.mi(&N - now.nodes.data()).get("opaque");
-                          });
-        Site != now.nodes.end())
-      Binding["approximate"] = A{Site->op};
+    // The model of an approximate result has more results than the device.
+    // A kept operation of the preservation tier has no model and no such opcode.
+    for (const auto &Step : array(obj(array(Binding, "effects")[1]), "insts")) {
+      StringRef Op = *arr(Step)[3].getAsString();
+      if (isReciprocal(Op))
+        Binding["approximate"] = A{Op.str()};
+      else if (isDeviceReciprocal(Op))
+        Binding["deviceResult"] =
+            A{Op.drop_back(DeviceResult.size()).str()};
+    }
     if (Effects.ReadFP) {
       Binding["kind"] = "Memory";
       Binding["profile"] = "amdgpu-fp-volatile/v1";
@@ -2489,7 +2490,8 @@ std::string undefinedReason(StringRef Uses) {
 bool selectsSource(const O &Binding) {
   return Binding.getString("frexp") == "source-specialization" ||
          Binding.get("sourceNumberChoices") || Binding.get("freeOrder") ||
-         Binding.get("openRanges") || Binding.get("approximate");
+         Binding.get("openRanges") || Binding.get("approximate") ||
+         Binding.get("deviceResult");
 }
 
 bool needsReverseBinding(const O &Binding) {

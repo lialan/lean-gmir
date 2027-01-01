@@ -733,8 +733,10 @@ std::map<unsigned, unsigned> emitSites(raw_ostream &OS, StringRef Name,
         OS << " " << arr(Args[J < Args.size() ? J : 0])[2];
       Sites[Dst] = I;
     } else if (isReciprocal(Op)) {
-      OS << ".base (.call \"" << Op << "\" 32 32 32 Reciprocal.run " << Dst
-         << " " << Arg[2] << ")";
+      OS << ".base (.call \"" << Op << "\" 32 32 32 "
+         << (isDeviceReciprocal(*MI[3].getAsString()) ? "DeviceReciprocal"
+                                                      : "Reciprocal")
+         << ".run " << Dst << " " << Arg[2] << ")";
       Sites.erase(Dst);
     } else if (Op == "G_FSQRT") {
       OS << ".root ." << formatName(MI, Width) << " " << Dst << " " << Arg[2];
