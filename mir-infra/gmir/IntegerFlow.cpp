@@ -60,7 +60,7 @@ bool isIntegerFlowOperation(StringRef Op) {
 
 // A loop needs an invariant over its iterations, so a function with a cycle is
 // not here. A block that no path reaches says nothing about the function.
-// Lowering::classify refuses S_SETPC_B64. It is here only for the reason.
+// Lowering::classify has the conditions of S_SETPC_B64.
 bool isIntegerFlow(const Graph &G) {
   if (num(G.cfg, "blocks") < 2 || num(G.cfg, "cyclicSCCs") ||
       num(G.cfg, "reachable") != num(G.cfg, "blocks"))

@@ -1472,6 +1472,10 @@ limits apply:
   two times. So a wrong change that only a later iteration of a loop shows is usually `UNKNOWN`.
 - The last block can end without a return. Then the function ends there, as for a function with one block. The claim
   compares the physical registers that the last block writes.
+- `S_SETPC_B64` is an exit if its block has no successor. The claim is about the executions that leave the function at this
+  instruction. It says nothing about the code at the target. It compares the target and each physical register that the
+  block writes. An `undef` target is a free choice, and both sides must name the same register. If the block has a
+  successor, or if the target is a physical register that the block does not write, the result is `UNSUPPORTED`.
 
 ### Integer functions with more than one block
 
@@ -1484,8 +1488,7 @@ blocks, registers and the denormal mode:
   values that the two sides have in common at the start of the block. A pass that splits a `G_PHI` into parts gets no proof,
   and the verdict is `UNKNOWN`.
 - The condition of `G_BRCOND` has one bit.
-- The function ends with `S_ENDPGM`, with `SI_RETURN` or at the end of the last block. `S_SETPC_B64` is `UNSUPPORTED`,
-  because the target of the branch is not known.
+- The function ends with `S_ENDPGM`, `SI_RETURN` or `S_SETPC_B64`, or at the end of the last block.
 
 ### Fast-math flags
 

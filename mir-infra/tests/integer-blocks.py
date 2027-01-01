@@ -52,7 +52,25 @@ SPLIT = [*halves(), "$vgpr0_vgpr1 = COPY %s(s64)"]
 READ = ["$vgpr0_vgpr1 = COPY %s(s64)"]
 FLOAT = ["%f:_(f32) = COPY $vgpr4", "%a:_(f32) = G_FADD %f, %f"]
 DOUBLE = ["$vgpr5 = COPY %a(f32)"]
-INDIRECT = ("S_SETPC_B64 undef $sgpr30_sgpr31",)
+RESULT = "$vgpr0_vgpr1 = COPY %r(s64)"
+# The phi tests of LLVM have this exit. The result is not an operand of the branch.
+LEAVE = (RESULT, "S_SETPC_B64 undef $sgpr30_sgpr31")
+USE = "S_SETPC_B64 undef $sgpr30_sgpr31, implicit %r(s64)"
+# The block writes the two halves of the target.
+PARTS = ("$sgpr30 = COPY %c(s32)", "$sgpr31 = COPY %c(s32)", "S_SETPC_B64 $sgpr30_sgpr31")
+
+
+def go(value, register="$sgpr30_sgpr31"):
+    """The target has a value."""
+    return (RESULT, f"{register} = COPY {value}(s64)", f"S_SETPC_B64 {register}, implicit $vgpr0_vgpr1")
+
+
+def inside(left):
+    """The branch has a successor, so it can go to a block of the function."""
+    lines = diamond(left=left, end=LEAVE)
+    lines.insert(lines.index("bb.3:") + 1, "successors: %bb.4")
+    return [*lines, "bb.4:", "S_ENDPGM 0"]
+
 
 # The two sides, the correct verdict, and the reason of UNSUPPORTED.
 CASES = {
@@ -81,9 +99,27 @@ CASES = {
                        "different control flow or return registers"),
     # A block that is not the last one must have a successor.
     "open_middle": (open_middle(WIDE), open_middle(halves()), "UNSUPPORTED", "successors that differ from the branch"),
-    # An exit without a target, and a loop, are not in this model.
-    "indirect": (diamond(end=INDIRECT), diamond(left=halves(), end=INDIRECT), "UNSUPPORTED",
+    # An indirect branch that leaves the function.
+    "leave": (diamond(end=LEAVE), diamond(left=halves(), end=LEAVE), "PROVED", ""),
+    "leave_value": (diamond(end=go("%x")), diamond(left=halves(), end=go("%x")), "PROVED", ""),
+    "leave_operand": (diamond(end=(USE,)), diamond(left=halves(), end=(USE,)), "PROVED", ""),
+    "leave_other_operand": (diamond(end=(USE,)), diamond(left=halves("%yl"), end=(USE,)), "REFUTED", ""),
+    # The result is not an operand, but the code at the target can read it.
+    "leave_other_path": (diamond(end=LEAVE), diamond(left=halves("%yl"), end=LEAVE), "REFUTED", ""),
+    "leave_swapped_phi": (diamond(left=(), right=(), phi="%x(s64), %bb.1, %y(s64), %bb.2", end=LEAVE),
+                          diamond(left=(), right=(), phi="%y(s64), %bb.1, %x(s64), %bb.2", end=LEAVE), "REFUTED", ""),
+    # Another address in the target, or another register.
+    "leave_other_value": (diamond(end=go("%x")), diamond(end=go("%y")), "REFUTED", ""),
+    "leave_other_register": (diamond(end=go("%x")), diamond(end=go("%x", "$sgpr32_sgpr33")), "UNSUPPORTED",
+                             "different control flow or return registers"),
+    "leave_other_undef": (diamond(end=LEAVE), diamond(end=(RESULT, "S_SETPC_B64 undef $sgpr32_sgpr33")), "UNSUPPORTED",
+                          "different control flow or return registers"),
+    "leave_defined": (diamond(end=LEAVE), diamond(end=go("%x")), "UNSUPPORTED", "different control flow or return registers"),
+    "leave_lost_result": (diamond(end=LEAVE), diamond(end=LEAVE[1:]), "UNSUPPORTED", "different control flow or return registers"),
+    "leave_parts": (diamond(end=PARTS), diamond(left=halves(), end=PARTS), "UNSUPPORTED", "S_SETPC_B64: unsupported target"),
+    "indirect": (inside(WIDE), inside(halves()), "UNSUPPORTED",
                  "S_SETPC_B64: an indirect branch without a resolved target"),
+    # A loop is not in this model.
     "loop": (loop(["%s:_(s64) = G_ADD %r, %y"]), loop(["%s:_(s64) = G_ADD %y, %r"]), "UNSUPPORTED", ""),
 }
 
