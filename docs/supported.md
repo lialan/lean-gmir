@@ -258,18 +258,39 @@ the tool has no model of it or the input is over a limit of the tool.
 These parts of a rewrite file are `INVALID_INPUT`:
 
 - text that the tool or LLVM cannot parse, a name without a definition, or an unknown fact name;
+- a definition without a use;
 - a flag that occurs two times on one instruction, for example `nuw nuw G_ADD`;
 - a wrong number of operands or results, but not for an intrinsic, because LLVM does not count its operands in MIR;
 - an opcode that the LLVM of this tool has for no target, or a predicate word that LLVM does not have;
 - a scalar width of 0, or of more than 65535 bits, which is the largest width of LLVM;
 - a 16-bit floating-point operand with the type `s16`, which does not name a format.
 
-LLVM accepts each flag on each opcode, and its combiners write such MIR. For example, the fold of `nuw nsw G_ADD` into a
-select of constants gives `nuw nsw G_SELECT`. LLVM also accepts a floating-point predicate on `G_ICMP` and an integer
-predicate on `G_FCMP`. So these instructions are `UNSUPPORTED` if the tool has no model of them. The tool does not
-ignore a flag in a rewrite file: a flag without a model can make the result poison. This includes `nnan` on an integer
-`G_OR`. `gmir diff` ignores only this one flag on `G_OR`, because the lowering of `G_FCOPYSIGN` writes it. So a `PROVED`
-of `gmir diff` does not say that a new `nnan` on `G_OR` is correct.
+LLVM usually does not check if a flag agrees with its opcode, and its combiners write such MIR. For example, the fold of
+`nuw nsw G_ADD` into a select of constants gives `nuw nsw G_SELECT`. But the verifier of LLVM rejects `noconvergent` on an
+instruction that is not convergent, for example `noconvergent G_ADD`, so this is `INVALID_INPUT`. LLVM also accepts a
+floating-point predicate on `G_ICMP` and an integer predicate on `G_FCMP`. An instruction that LLVM accepts is
+`UNSUPPORTED` if the tool has no model of it.
+
+A flag without a model can make the result poison, so it usually gives `UNSUPPORTED`. The tool ignores two such flags:
+
+- `exact` on `G_SELECT`, in a rewrite file and in `gmir diff`;
+- `nnan` on an integer `G_OR`, only in `gmir diff`, because the lowering of `G_FCOPYSIGN` writes it. In a rewrite file it
+  gives `UNSUPPORTED`.
+
+So a `PROVED` does not say that it is correct to add one of these two flags.
+
+These are the known exceptions to the rule for a rewrite file:
+
+| Input | LLVM | Answer of the tool |
+| --- | --- | --- |
+| `G_UMULL` or `G_SMULL` with types that the tool does not read, for example `s16` operands and an `s32` result | Accepts it | `INVALID_INPUT` |
+| A floating-point operation on `s16` | Accepts it | `INVALID_INPUT` |
+| The types `s0` and `i0`, and a width with a zero at the start, for example `i032` | Accepts them | `INVALID_INPUT` |
+| A definition without a use | Accepts it | `INVALID_INPUT` |
+| A tab between a flag and the next word | Accepts it | `INVALID_INPUT` |
+| A vector type that LLVM does not have: `<0 x i8>`, `<1 x i8>` or `<70000 x i8>` | Rejects it | `UNSUPPORTED` |
+| An address space that is too large, for example `p99999999` | Rejects it | `UNSUPPORTED` |
+| A wrong number of operands in the JSON form, for an opcode without a model there, for example `G_FMA` with two operands | Does not read this form | `UNSUPPORTED` |
 
 ### Time limits
 
