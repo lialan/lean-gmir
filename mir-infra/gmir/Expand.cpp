@@ -258,13 +258,15 @@ struct Expander {
   //
   // A NaN result is a NaN of the rule in LangRef, "Behavior of Floating-Point
   // NaN values". The NaN of the instruction is one of this set.
+  //
+  // f16 has no expansion. The result of V_DIV_FIXUP_F16 depends on the mode bit
+  // FP16_OVFL, and the facts do not have this bit.
   struct Format {
     unsigned Width, Fraction, Bias;
     const char *Name;
   };
   std::optional<Format> format(unsigned Reg) const {
     return llvm::StringSwitch<std::optional<Format>>(type(Reg))
-        .Case("f16", Format{16, 10, 15, "half"})
         .Case("f32", Format{32, 23, 127, "float"})
         .Case("f64", Format{64, 52, 1023, "double"})
         .Default(std::nullopt);
@@ -437,7 +439,7 @@ struct Expander {
   // infinity or a zero, the result is that of the division C / B. If not, the
   // result has the sign of the division, and the magnitude of the quotient P. A
   // magnitude above the one of infinity becomes infinity. A division far below
-  // the least subnormal number gives a zero. f16 does not have this last rule.
+  // the least subnormal number gives a zero.
   bool divisionFixup(const Format &F, ArrayRef<unsigned> Regs) {
     unsigned Dst = Regs[0], P = Regs[1], B = Regs[2], C = Regs[3];
     auto Type = "i" + std::to_string(F.Width);
@@ -470,17 +472,14 @@ struct Expander {
         binary(TargetOpcode::G_SMIN, "G_SMIN", Type,
                Mask(PB, APInt::getSignedMaxValue(F.Width)),
                number(F.Width, uint64_t(2 * F.Bias + 1) << F.Fraction));
-    if (F.Width != 16) {
-      unsigned Delta = binary(TargetOpcode::G_SUB, "G_SUB", Type,
-                              exponent(CB, F), exponent(BB, F));
-      unsigned Tiny = test(CmpInst::ICMP_SLT, "slt", Delta,
-                           number(F.Width, -uint64_t(F.Bias + F.Fraction)));
-      unsigned Kept = value(Type);
-      emit(TargetOpcode::G_SELECT, "G_SELECT", 0, Kept,
-           {Tiny, number(F.Width, 0), Magnitude});
-      Magnitude = Kept;
-    }
-    unsigned Joined = binary(TargetOpcode::G_OR, "G_OR", Type, Sign, Magnitude);
+    unsigned Delta = binary(TargetOpcode::G_SUB, "G_SUB", Type, exponent(CB, F),
+                            exponent(BB, F));
+    unsigned Tiny = test(CmpInst::ICMP_SLT, "slt", Delta,
+                         number(F.Width, -uint64_t(F.Bias + F.Fraction)));
+    unsigned Kept = value(Type);
+    emit(TargetOpcode::G_SELECT, "G_SELECT", 0, Kept,
+         {Tiny, number(F.Width, 0), Magnitude});
+    unsigned Joined = binary(TargetOpcode::G_OR, "G_OR", Type, Sign, Kept);
     unsigned Fixed = clone(Dst);
     emit(TargetOpcode::G_BITCAST, "G_BITCAST", 0, Fixed, Joined);
     emit(TargetOpcode::G_SELECT, "G_SELECT", 0, Dst, {Exact, Ratio, Fixed});
@@ -622,13 +621,13 @@ struct Expander {
   // The generations whose instruction has a model in rocjitsu. The
   // instructions of older ones are different. For example V_FRACT of SI and CI
   // "mishandles infinities, may return 1.0" (IntrinsicsAMDGPU.td).
-  static bool hasModel(StringRef CPU, unsigned ID, unsigned Width) {
+  static bool hasModel(StringRef CPU, unsigned ID) {
     if (llvm::is_contained({"gfx1100", "gfx1101", "gfx1102", "gfx1103",
                             "gfx1200", "gfx1201", "gfx1250"},
                            CPU))
       return true;
-    return Width != 16 && (CPU == "gfx942" || CPU == "gfx950" ||
-                           (CPU == "gfx908" && ID == Intrinsic::amdgcn_fract));
+    return CPU == "gfx942" || CPU == "gfx950" ||
+           (CPU == "gfx908" && ID == Intrinsic::amdgcn_fract);
   }
   bool intrinsic(const O &MI) {
     unsigned ID = exactIntrinsic(MI), Flags = num(MI, "flags");
@@ -657,11 +656,9 @@ struct Expander {
                : type(Reg) != type(Regs->front()))
         F.reset();
     }
-    if (!F || (F->Width != 32 && ID == Intrinsic::amdgcn_fmul_legacy) ||
-        (F->Width == 16 && Defs == 2) ||
-        (F->Width == 16 && ID == Intrinsic::amdgcn_div_fmas))
+    if (!F || (F->Width != 32 && ID == Intrinsic::amdgcn_fmul_legacy))
       return fail(Name + ": unsupported type " + type(Regs->front()));
-    if (!hasModel(str(Facts, "cpu"), ID, F->Width))
+    if (!hasModel(str(Facts, "cpu"), ID))
       return fail(Name + ": no model for the CPU " + str(Facts, "cpu"));
     if (!preservesIEEE(Facts, F->Width))
       return fail(Name + ": requires IEEE mode with preserved denormals");

@@ -1205,10 +1205,11 @@ These opcodes have a full meaning. The three columns are the function path of
   `approximate`. There is no counterexample, so a wrong lowering is `UNKNOWN`. The lowering of a `G_UDIV` or
   `G_UREM` is `UNKNOWN` too. With the opcode on the old side, or with an instruction flag, the function is `UNSUPPORTED`.
 - **The floating-point intrinsics.** They need IEEE mode and preserved denormals for the type. `fmul.legacy` has only `f32`,
-  `div.scale` and `div.fmas` have `f32` and `f64`, and the others also have `f16`. The CPU must be `gfx1100` to `gfx1103`,
-  `gfx1200`, `gfx1201` or `gfx1250`. For `f32` and `f64` it can also be `gfx942` or `gfx950`, and for `fract` also `gfx908`.
-  `fract` and `fmul.legacy` can have the flags `nnan`, `ninf` and `nsz`. The `div` intrinsics can have no flag. A NaN result
-  is a NaN that LangRef permits for the operation. The intrinsic and its steps in generic opcodes have the same meaning.
+  and the others have `f32` and `f64`. The type `f16` is `UNSUPPORTED`. The CPU must be `gfx1100` to `gfx1103`, `gfx1200`,
+  `gfx1201`, `gfx1250`, `gfx942` or `gfx950`, and for `fract` it can also be `gfx908`.
+  `fract` and `fmul.legacy` can have the flags `nnan`, `ninf` and `nsz`. The `div` intrinsics can have no flag.
+  A NaN result has the set of values that LangRef permits for the operation, and not the one value of the hardware. For
+  example, `fmul.legacy` with exchanged operands is `PROVED`, but the hardware can select another payload for two NaNs.
   The search for a counterexample does not have the scaled sum of `div.fmas`. So a wrong change of it is `UNKNOWN`.
 - **The number of a workitem.** The limit of the launch must be one less than a power of two. Without an input register in the
   function information, the result is `UNSUPPORTED`. A launch gives no number above its limit, and 0 in the other bits of a

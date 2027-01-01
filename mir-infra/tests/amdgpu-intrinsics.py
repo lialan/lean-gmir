@@ -30,6 +30,12 @@ def fract():
         yield f"fract_steps_{ty}", steps, [*x, real], PROVED, ty
         # The difference rounds to 1 for a small negative number.
         yield f"fract_limit_{ty}", [*x, real], [*rest[:-1], f"%r:_({ty}) = G_FSUB %x, %f"], REFUTED, ty
+        infinite = [*x, intrinsic("fract", "%x", ty=ty, result="%q"), number("o", "0.0", ty), f"%c:_(i1) = G_IS_FPCLASS %x({ty}), 516",
+                    f"%r:_({ty}) = G_SELECT %c, %o, %q"]
+        yield f"fract_infinity_{ty}", infinite, [*x, real], REFUTED, ty
+        negative = [*x, intrinsic("fract", "%x", ty=ty, result="%q"), number("o", "-0.0", ty), f"%c:_(i1) = G_FCMP floatpred(oeq), %x({ty}), %o",
+                    f"%r:_({ty}) = G_SELECT %c, %o, %q"]
+        yield f"fract_zero_{ty}", negative, [*x, real], REFUTED, ty
     yield "fract_sign", [SINGLE[0], intrinsic("fract", "%x")], [SINGLE[0], "%n:_(f32) = G_FNEG %x", intrinsic("fract", "%n")], REFUTED, "f32"
 
 
@@ -38,6 +44,8 @@ def legacy():
     zero = [*entry, number("o", "0.0"), "%a:_(i1) = G_FCMP floatpred(oeq), %x, %o", "%b:_(i1) = G_FCMP floatpred(oeq), %y, %o",
             "%c:_(i1) = G_OR %a, %b", "%m:_(f32) = G_FMUL %x, %y", "%r:_(f32) = G_SELECT %c, %o, %m"]
     yield "legacy_steps", zero, [*entry, real], PROVED, "f32"
+    yield "legacy_first", [line.replace("%a, %b", "%a, %a") for line in zero], [*entry, real], REFUTED, "f32"
+    yield "legacy_second", [line.replace("%a, %b", "%b, %b") for line in zero], [*entry, real], REFUTED, "f32"
     # The product of a zero and an infinity is a NaN, and that of 0 and -1 is -0.
     yield "legacy_product", [*entry, "%r:_(f32) = G_FMUL %x, %y"], [*entry, real], REFUTED, "f32"
 
@@ -64,28 +72,79 @@ def fmas(condition, ty):
     return [f"%c:_(i1) = G_CONSTANT i1 {condition}", intrinsic("div.fmas", "%x", "%y", "%z", "%c", ty=ty)]
 
 
-def fixup_steps(ty):
-    """%x is the quotient, %y the denominator and %z the numerator. The mask 615 is the set of the NaNs, infinities and zeros."""
-    bits, fraction, top, far = (32, 23, 255, 150) if ty == "f32" else (64, 52, 2047, 1075)
-    w = f"i{bits}"
+class Steps:
+    """Instructions on values of one format. Each method adds one instruction and gives the name of its result."""
+    def __init__(self, ty):
+        self.ty, self.width, self.lines = ty, 32 if ty == "f32" else 64, []
+        self.word, self.fraction = f"i{self.width}", 23 if ty == "f32" else 52
+        self.top = (1 << (self.width - 1 - self.fraction)) - 1
+        self.bias = self.top >> 1
 
-    def define(name, op, *args, kind=w):
-        return f"%{name}:_({kind}) = {op} " + ", ".join(args)
+    def add(self, text, kind=None, name=None):
+        name = name or f"%v{len(self.lines)}"
+        self.lines.append(f"{name}:_({kind or self.word}) = {text}")
+        return name
 
-    values = {"sign": -(1 << (bits - 1)), "most": (1 << (bits - 1)) - 1, "inf": top << fraction, "frac": fraction, "top": top,
-              "far": -far, "none": 0}
-    yield from (constant(name, value, w) for name, value in values.items())
-    yield from (f"%{k}b:_({w}) = G_BITCAST %{k}({ty})" for k in "xyz")
-    yield from (f"%{k}c:_(i1) = G_IS_FPCLASS %{k}({ty}), 615" for k in "yz")
-    yield from (define("any", "G_OR", "%yc", "%zc", kind="i1"), define("no", "G_ICMP intpred(ult),", f"%xb({w})", "%none", kind="i1"),
-                define("plain", "G_OR", "%any", "%no", kind="i1"), define("ratio", "G_FDIV", "%z", "%y", kind=ty))
-    for k in "yz":
-        yield from (define(f"{k}h", "G_LSHR", f"%{k}b", f"%frac({w})"), define(f"{k}e", "G_AND", f"%{k}h", "%top"))
-    yield from (define("sx", "G_XOR", "%yb", "%zb"), define("s", "G_AND", "%sx", "%sign"), define("pm", "G_AND", "%xb", "%most"),
-                define("m", "G_SMIN", "%pm", "%inf"), define("delta", "G_SUB", "%ze", "%ye"),
-                define("tiny", "G_ICMP intpred(slt),", f"%delta({w})", "%far", kind="i1"),
-                define("kept", "G_SELECT", "%tiny(i1)", "%none", "%m"), define("j", "G_OR", "%s", "%kept"),
-                f"%f:_({ty}) = G_BITCAST %j({w})", define("r", "G_SELECT", "%plain(i1)", "%ratio", "%f", kind=ty))
+    def literal(self, value):
+        return self.add(f"G_CONSTANT {self.word} {value - (1 << self.width) if value >> (self.width - 1) > 0 else value}")
+
+    def power(self, exponent):
+        return self.add(f"G_BITCAST {self.literal(self.bias + exponent << self.fraction)}", self.ty)
+
+    def compare(self, code, x, y):
+        return self.add(f"G_ICMP intpred({code}), {x}({self.word}), {y}", "i1")
+
+    def choose(self, test, x, y, kind=None, name=None):
+        return self.add(f"G_SELECT {test}(i1), {x}, {y}", kind or self.ty, name)
+
+    def either(self, x, y):
+        return self.add(f"G_OR {x}, {y}", "i1")
+
+    def exponent(self, bits):
+        return self.add(f"G_AND {self.add(f'G_LSHR {bits}, {self.literal(self.fraction)}({self.word})')}, {self.literal(self.top)}")
+
+
+def scale_steps(ty, numerator, result="%r", far=0, near=0, large=0, small=0, subnormal=True, default=True, below=True):
+    """%x is the numerator and %y the denominator. A value other than the default one changes one branch."""
+    s = Steps(ty)
+    limit, k = (96, 64) if ty == "f32" else (768, 128)
+    ne, de = (s.exponent(s.add(f"G_BITCAST {reg}({ty})")) for reg in ("%x", "%y"))
+    delta = s.add(f"G_SUB {ne}, {de}")
+    over, under = s.compare("sge", delta, s.literal(limit + far)), s.compare("sle", delta, s.literal(-limit + near))
+    flag = s.either(over, under)
+    if result == "flag":
+        s.add(f"G_ZEXT {flag}(i1)", "i32", "%r")
+        return s.lines
+    one, up, down = s.power(0), s.power(k), s.power(-k)
+    factor = s.choose(s.compare("ule", ne, s.literal(s.fraction + 1 + small)), up, one)
+    factor = s.choose(under, up if numerator else one, factor) if below else factor
+    factor = s.choose(s.compare("uge", de, s.literal(2 * s.bias - 1 + large)), s.choose(under, one, down) if numerator else down, factor)
+    factor = s.choose(s.compare("eq", de, s.literal(0)), up, factor) if subnormal else factor
+    factor = s.choose(over, one if numerator else up, factor)
+    zero = s.add(f"G_BITCAST {s.literal(0)}", ty)
+    both = [s.add(f"G_FCMP floatpred(oeq), {reg}({ty}), {zero}", "i1") for reg in ("%x", "%y")]
+    invalid = s.add(f"G_BITCAST {s.literal((3 << s.width - 2) | s.top << s.fraction | 1 << s.fraction - 1)}", ty)
+    product = s.add(f"G_FMUL {'%x' if numerator else '%y'}, {factor}", ty)
+    s.choose(s.either(*both), invalid if default else zero, product, name="%r")
+    return s.lines
+
+
+def fixup_steps(ty, special=615, far=0, overflow=True):
+    """%x is the quotient, %y the denominator and %z the numerator. The mask 615 is the set of the NaNs, infinities and zeros.
+    A value other than the default one changes one branch."""
+    s = Steps(ty)
+    p, b, c = (s.add(f"G_BITCAST {reg}({ty})") for reg in ("%x", "%y", "%z"))
+    exact = s.either(*(s.add(f"G_IS_FPCLASS {reg}({ty}), {special}", "i1") for reg in ("%y", "%z")))
+    # A poison quotient gives poison for each operand.
+    exact = s.either(exact, s.compare("ult", p, s.literal(0)))
+    ratio = s.add("G_FDIV %z, %y", ty)
+    sign = s.add(f"G_AND {s.add(f'G_XOR {b}, {c}')}, {s.literal(1 << s.width - 1)}")
+    size = s.add(f"G_AND {p}, {s.literal((1 << s.width - 1) - 1)}")
+    size = s.add(f"G_SMIN {size}, {s.literal(s.top << s.fraction)}") if overflow else size
+    tiny = s.compare("slt", s.add(f"G_SUB {s.exponent(c)}, {s.exponent(b)}"), s.literal(far - s.bias - s.fraction))
+    joined = s.add(f"G_OR {sign}, {s.choose(tiny, s.literal(0), size, s.word)}")
+    s.choose(exact, ratio, s.add(f"G_BITCAST {joined}", ty), name="%r")
+    return s.lines
 
 
 def division():
@@ -101,8 +160,23 @@ def division():
         bits = "i32" if ty == "f32" else "i64"
         trip = [f"%b:_({bits}) = G_BITCAST %x", f"%q:_({ty}) = G_BITCAST %b"]
         yield f"fmas_condition_{ty}", [*entry, test, real], [*entry, *trip, test, real.replace("%x", "%q")], PROVED, ty
+        for k in (0, 1):
+            real = [*two, scale("r", "c", k, ty)]
+            yield f"scale_steps_{k}_{ty}", [*two, *scale_steps(ty, k)], real, PROVED, ty
+            # Each row changes the branch for one class of operands.
+            for name, change in (("far", {"far": 1}), ("near", {"near": -1}), ("large", {"large": 1}), ("small", {"small": -1}),
+                                 ("subnormal", {"subnormal": False}), ("zero", {"default": False}), ("below", {"below": False})):
+                yield f"scale_{name}_{k}_{ty}", [*two, *scale_steps(ty, k, **change)], real, REFUTED, ty
+        flag = [*two, scale("s", "c", 1, ty), "%r:_(i32) = G_ZEXT %c(i1)"]
+        yield f"flag_steps_{ty}", [*two, *scale_steps(ty, 1, "flag")], flag, PROVED, "i32"
+        for name in ("far", "near"):
+            yield f"flag_{name}_{ty}", [*two, *scale_steps(ty, 1, "flag", **{name: 1})], flag, REFUTED, "i32"
         yield f"fixup_steps_{ty}", [*entry, *fixup_steps(ty)], [*entry, intrinsic("div.fixup", "%x", "%y", "%z", ty=ty)], PROVED, ty
         fixup = [*entry, intrinsic("div.fixup", "%x", "%y", "%z", ty=ty)]
+        # The masks of the NaNs, the infinities and the zeros are 3, 516 and 96.
+        for name, change in (("nan", {"special": 612}), ("infinity", {"special": 99}), ("no_zero", {"special": 519}),
+                             ("underflow", {"far": 1}), ("overflow", {"overflow": False})):
+            yield f"fixup_{name}_{ty}", [*entry, *fixup_steps(ty, **change)], fixup, REFUTED, ty
         swapped = [*entry, intrinsic("div.fixup", "%x", "%z", "%y", ty=ty)]
         yield f"fixup_operands_{ty}", fixup, swapped, REFUTED, ty
     # A division by zero does not depend on the quotient, but a poison quotient gives poison.
@@ -185,6 +259,9 @@ def gaps():
     half = [*SINGLE, "%h:_(f16) = G_FPTRUNC %x(f32)"]
     yield ("half_legacy", "gfx1250", [*half, intrinsic("fmul.legacy", "%h", "%h", ty="f16", result="%m"), "%r:_(f32) = G_FPEXT %m(f16)"],
            "llvm.amdgcn.fmul.legacy: unsupported type f16")
+    for name, args in (("fract", ("%h",)), ("div.fixup", ("%h", "%h", "%h"))):
+        yield (f"half_{name[-5:]}", "gfx1200", [*half, intrinsic(name, *args, ty="f16", result="%m"), "%r:_(f32) = G_FPEXT %m(f16)"],
+               f"llvm.amdgcn.{name}: unsupported type f16")
     yield "old_fract", "gfx900", [*SINGLE, intrinsic("fract", "%x")], "llvm.amdgcn.fract: no model for the CPU gfx900"
     yield "old_fixup", "gfx90a", [*SINGLE, intrinsic("div.fixup", "%x", "%y", "%z")], "llvm.amdgcn.div.fixup: no model for the CPU gfx90a"
 

@@ -267,10 +267,11 @@ REFUSED = {
     "target_vector": pair(["%w:_(<2 x f32>) = G_INTRINSIC intrinsic(@llvm.amdgcn.log), %v",
                            "%r:_(f32), %s:_(f32) = G_UNMERGE_VALUES %w(<2 x f32>)"], None, ["r"], "UNSUPPORTED",
                           "unsupported vector operand"),
-    # An intrinsic that reads another state or another lane has no place in the list.
-    "target_state": pair([target("workitem.id.y", "").replace(", ", "").replace("f32", "i32")], None, [("r", "i32")],
+    # An intrinsic that reads another state or another lane has no place in the list. The number of a workitem and the
+    # size of a wave have an exact meaning (mir-infra/tests/amdgpu-intrinsics.py), so these cases use other intrinsics.
+    "target_state": pair([target("workgroup.id.y", "").replace(", ", "").replace("f32", "i32")], None, [("r", "i32")],
                          "UNSUPPORTED", "unsupported AMDGPU intrinsic"),
-    "target_state_and_log": pair([LOG, target("wavefrontsize", "", "q").replace(", ", "").replace("f32", "i32")], None,
+    "target_state_and_log": pair([LOG, target("dispatch.id", "", "q").replace(", ", "").replace("f32", "i32")], None,
                                  ["r", ("q", "i32")], "UNSUPPORTED", "unsupported AMDGPU intrinsic"),
     "target_lane": pair([LOG, "%q:_(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), %n"], None,
                         ["r", ("q", "i32")], "UNSUPPORTED", "lane-local exit"),
