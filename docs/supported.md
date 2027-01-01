@@ -1605,6 +1605,9 @@ Limits:
   differ only in such bytes, the result is `UNKNOWN`. So a load of `s24` that becomes a load of `s32` is `UNKNOWN`.
 - One poison byte in memory makes the complete loaded lane poison. So the result is `UNKNOWN` if a lane of the new load is
   wider than a lane of the result, for example a load of `<8 x s16>` that becomes a load of `<4 x s32>` and a `G_BITCAST`.
+  Such a pair does not refine the old function for each memory: `tests/RegionPoison.lean` has a kernel proof for the two
+  smallest pairs (packed lanes, and a wider load). It is not `REFUTED`, because the entry contract does not say if the
+  memory of the caller can have poison.
 - A store of lanes as larger words, for example `<8 x s16>` as `<4 x s32>`, needs the
   [entry contract](#poison), because one poison lane makes the word poison. It is `PROVED` with the contract if the lanes are
   live-in registers of one width, less than 64 bits, next to each other in the list of inputs (`GMIR/MemoryJoined.lean`). The
