@@ -4615,8 +4615,9 @@ int mainImpl(int argc, char **argv) {
               "before\n"
               "  --no-cache           do not use or store a success "
               "(GMIR_LIBRARY_STORE=0: the same),\n"
-              "                       and give each claim to Lean again in the "
-              "replay of a new certificate\n";
+              "                       and give each proof and counterexample\n"
+              "                       to Lean again in the replay of a new "
+              "certificate\n";
     return 0;
   }
   require(argc >= 3, "expected a command and arguments (see gmir --help)");

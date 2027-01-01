@@ -21,8 +21,9 @@ std::vector<OfflineInput> offlineInputs(StringRef Manifest,
 struct Options {
   fs::path bin, root, out, tmp, source, other;
   fs::path Interface, Delta, BaseLLC, HeadLLC, TranslationSource, PRTools;
-  // Turns off the library store and the reuse of accepted claims in the replay
-  // of a new certificate.
+  // Turns off the library store, and the reuse of an accepted proof or
+  // counterexample in the replay of a new certificate. The claims about the
+  // facts of a rewrite do not change, see PremiseClaims.
   bool NoCache = false;
   unsigned PR = 0;
   std::string Comparison, SourceStop, Stop;

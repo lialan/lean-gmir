@@ -1167,7 +1167,7 @@ If two commands need the same check at the same time, the second one waits for t
 | Setting | Effect |
 | --- | --- |
 | `--check-library` | Make the real checks, also if there is a stored success. A new success is stored. |
-| `--no-cache` | Make the real checks. Do not read or write the store. Also give each claim to Lean again in [the replay of a new certificate](#certificates-of-rewrite-files). |
+| `--no-cache` | Make the real checks. Do not read or write the store. Also give each proof and each counterexample to Lean again in [the replay of a new certificate](#certificates-of-rewrite-files). |
 | `GMIR_LIBRARY_STORE=0` in the environment | Make the real checks. Do not read or write the store. |
 
 ### Certificates of rewrite files
@@ -1195,7 +1195,7 @@ A certificate is a JSON file with the format `NativeRewrite/v1`, or
 If the claim has facts, the certificate has the field `premises` with the answer and its Lean proof in `claim`. An
 evidence directory of `gmir diff --interface` has this proof in `premises.lean`. Replay makes the proof
 again from the facts and the recorded answer, compares it, and gives it to Lean. An `undecided` answer has no
-proof, so replay makes the check again. It rejects the evidence if the facts contradict each other, or if
+proof, so `gmir replay` makes the check again. It rejects the evidence if the facts contradict each other, or if
 the check names other lines than the evidence. If the check in the replay also reaches its time limit,
 replay accepts the answer `undecided`. A row for `TIMEOUT` or `UNKNOWN` has no certificate: replay makes the
 proof from the facts and the answer in the row.
@@ -1216,9 +1216,19 @@ gives exit code 9. If the cause is the time limit of a Lean process, increase it
 reads the certificate, makes the binding and the claim again, and compares them with the certificate. If the
 complete text of the claim is equal to a text that Lean accepted for this rewrite in the same command, with
 the same limit and the same model, the replay uses that answer and does not start Lean. For each other text it
-starts Lean. `gmir` keeps these answers only in memory and only for this replay. With `--no-cache`, this replay gives each
-claim to Lean. The command `gmir replay` always gives each claim to Lean. If the replay of a new certificate does not finish, the
-result keeps its verdict and has
+starts Lean. `gmir` keeps these answers only in memory and only for this replay.
+
+So this replay usually does not check the same text with Lean a second time. A second run could show that Lean is not
+deterministic, or that a program or a library file changed between the two runs. To make the second run, use
+`--no-cache`, or use the command `gmir replay` on the certificate. Each of them gives each claim of a proof or of a
+counterexample to Lean.
+
+The claims about the facts of a rewrite (the field `premises`) are an exception, also with `--no-cache` and in
+`gmir replay`. One process checks the same claim about facts only one time, so the replay of a new certificate
+does not repeat this check. This is also true for the answer `undecided`. When a command makes a certificate, the time limit
+of this check is one sixth of `--lean-seconds`, but at least 10 seconds.
+
+If the replay of a new certificate does not finish, the result keeps its verdict and has
 `"replay": "NOT_FINISHED"`. See [the states of a replay](supported.md#exit-codes). A report keeps this state, and
 `gmir replay --strict --evidence` accepts the report if it can check each certificate. It rejects a
 report with the state `REJECTED`.
