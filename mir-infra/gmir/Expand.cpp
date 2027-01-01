@@ -8,6 +8,7 @@
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/Support/AtomicOrdering.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/TargetParser/Triple.h"
 #include <array>
 #include <utility>
 // Instructions that LLVM defines by other generic instructions. Replace each
@@ -91,6 +92,8 @@ struct Expander {
   A Accesses, Open, Slots;
   // The part of a wide result that comes from the memory.
   std::map<unsigned, unsigned> Narrow;
+  // The first register that the expansion adds.
+  unsigned FirstNew = 0;
 
   explicit Expander(const O &Facts) : Facts(Facts) {
     for (const auto &Reg : array(Facts, "vregs")) {
@@ -98,6 +101,7 @@ struct Expander {
       Types.emplace(ID, obj(Reg));
       NextReg = std::max(NextReg, ID + 1);
     }
+    FirstNew = NextReg;
   }
   bool fail(const Twine &Why) {
     Error = Why.str();
@@ -1858,6 +1862,47 @@ struct Expander {
     return true;
   }
 
+  // If each register of an AMDGPU function has a bank, give each new one a bank
+  // that its definition needs: SGPR if all operands have one value for the
+  // wave, and a bank for one value for each lane otherwise. An access and a
+  // value from the memory are different in each lane. bindGMIR checks the banks
+  // of the input itself, so this step cannot hide an error. If only some of the
+  // registers have a bank, a new bank would add a condition for all of them.
+  void addBanks() {
+    if (!Triple(str(Facts, "triple")).isAMDGCN() ||
+        llvm::any_of(array(Facts, "vregs"),
+                     [](const V &Reg) { return !obj(Reg).getString("bank"); }))
+      return;
+    std::map<unsigned, unsigned> Whole;
+    for (auto [Wide, Low] : Narrow)
+      Whole.emplace(Low, Wide);
+    for (const auto &Row : Rows) {
+      const auto &MI = obj(Row);
+      bool Varies = flag(MI, "load") || MI.getArray("opaque");
+      for (const auto &Arg : array(MI, "operands")) {
+        const auto &Op = obj(Arg);
+        if (!Op.get("def") || flag(Op, "def"))
+          continue;
+        auto Reg = Op.getInteger("vreg");
+        auto Bank = Reg ? Types.at(*Reg).getString("bank").value_or("")
+                        : Op.getString("phys").value_or("");
+        Varies |= !Bank.starts_with("SGPR");
+      }
+      for (const auto &Arg : array(MI, "operands")) {
+        auto Reg = obj(Arg).getInteger("vreg");
+        if (!Reg || !flag(obj(Arg), "def") || *Reg < FirstNew)
+          continue;
+        // The low part of a wide result has the bank of this result.
+        if (auto It = Whole.find(*Reg); It != Whole.end())
+          Types.at(*Reg)["bank"] = field(Types.at(It->second), "bank");
+        else
+          Types.at(*Reg)["bank"] = !Varies              ? "SGPR"
+                                   : type(*Reg) == "i1" ? "VCC"
+                                                        : "VGPR";
+      }
+    }
+  }
+
   // Number the rows and make the register index of the snapshot again.
   O finish() {
     std::map<unsigned, unsigned> Position;
@@ -2187,6 +2232,7 @@ std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
   for (V *Endpoint : {&Result.Pairing.old, &Result.Pairing.now}) {
     auto &Facts = *Endpoint->getAsObject()->getObject("facts");
     Facts["straightMemory"] = true;
+    Facts["straightCause"] = "an access that one side divides into parts";
     Facts["divided"] = true;
     InBounds |= llvm::any_of(array(Facts, "mi"), [](const V &Row) {
       return str(obj(Row), "mnemonic") == "G_PTR_ADD" &&
@@ -2292,14 +2338,19 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
   bool Any = false, NewUnordered = false, Straight = false;
   bool Inline[2] = {false, false};
   std::set<std::string> Free;
+  // The operation that needs the order of the accesses, for a reason text.
+  std::string Cause;
   for (unsigned Side : {0u, 1u})
     for (const auto &Row :
          array(object(obj(*Endpoints[Side]), "facts"), "mi")) {
       auto Name = str(obj(Row), "mnemonic");
       if (Name == "G_MEMCPY_INLINE")
         Inline[Side] = true;
-      else
-        Straight |= isIndexed(Name) || isBlock(Name);
+      else if (isIndexed(Name) || isBlock(Name)) {
+        Straight = true;
+        if (Cause.empty())
+          Cause = Name;
+      }
       Any |= Name == "G_FMODF" || isSequential(Name) || Straight;
       if (!isUnorderedExtreme(Name))
         continue;
@@ -2314,6 +2365,8 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
   // the preservation tier compares the operations.
   bool OpenRanges = Inline[0] && !Inline[1];
   Straight |= OpenRanges;
+  if (OpenRanges && Cause.empty())
+    Cause = "G_MEMCPY_INLINE";
   Any |= Straight;
   // A function with more than one block has no expansion.
   bool Atomic =
@@ -2325,6 +2378,8 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
       });
   Straight |= Atomic;
   Any |= Atomic;
+  if (Atomic)
+    Cause = atomicUse(atomicUse(P.old).empty() ? P.now : P.old).str();
   // The new side can use each order. So the old side also keeps the reduction,
   // and the preservation tier compares the two.
   bool Unordered = !Free.empty() && !NewUnordered;
@@ -2365,9 +2420,12 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
     Result.WideCopy |= E.WideCopy;
     Result.Origin[Side] = E.Origin;
     V &Endpoint = Side ? Result.Pairing.now : Result.Pairing.old;
+    E.addBanks();
     auto Steps = E.finish();
-    if (Straight)
+    if (Straight) {
       Steps["straightMemory"] = true;
+      Steps["straightCause"] = Cause;
+    }
     (*Endpoint.getAsObject())["facts"] = std::move(Steps);
   }
   if (Atomic) {

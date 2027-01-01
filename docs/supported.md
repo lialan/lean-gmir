@@ -683,11 +683,26 @@ These limits also apply:
   in `llvm.amdgcn.readlane` must be a `COPY` of a physical SGPR. The rule is about each instruction of the input. It also applies if the
   result has no use, and if the operand is undefined: an undefined `VGPR` value can be different in each lane. The rule does not depend on the
   property `RegBankSelected`. If one register of a function has a bank or a class, a register without them can be different in each lane.
-  Selected functions have their own model, which has no `SGPR`. A load or an atomic operation with an `SGPR` result is also `UNSUPPORTED`,
-  with the reason `SGPR result of a memory access`. This includes a right load from an address that is equal in all lanes. One form is an
-  exception: if the two functions start with the same loads and end with one store, a load from the address space 1 or 4 can have an `SGPR`
-  result. The claim is then about each value that the loads can give, so it assumes nothing about another lane or thread. This form can also
-  have a `G_FMUL` in an `SGPR`.
+  Selected functions have their own model, which has no `SGPR`. The rule includes pointers.
+  - Loads, stores and sequential atomic operations are supported in functions with one block. `PROVED` says: for each active lane, the
+    new results and the new memory refine the old ones. The other lanes are other agents, see [the assumptions](#assumptions-behind-a-proved-result).
+  - The address of a load with a `VGPR` result can have the bank `SGPR` or `VGPR`. With `SGPR`, each lane reads the same address.
+    A 64-bit pointer in two SGPRs must come from a `G_MERGE_VALUES` of two words. A 32-bit pointer can come from one SGPR.
+  - The address and the value of a store can have different banks. Each active lane does its own store with the values of this lane.
+    The same is true for the address and the values of an atomic operation with a `VGPR` result.
+  - A load or an atomic operation with an `SGPR` result is `UNSUPPORTED`, with the reason `SGPR result of a memory access`. It accesses the
+    memory one time for the wave. The model has no statement that this is equal to the access of each lane. The rule includes each
+    result of the instruction: the success bit of a compare-exchange operation, and the new address of an indexed load.
+    It also refuses a right load from an address that is equal in all lanes.
+  - Also `UNSUPPORTED`: an instruction that reads one lane (the four in the list above) in a function with a memory access, a workitem ID,
+    and more than one block.
+    An atomic operation together with `G_FREEZE`, `G_ANYEXT` or an intrinsic that reads another lane is also `UNSUPPORTED`. The reason
+    names the two instructions. Exception: a `G_ANYEXT` is permitted if only atomic operations use it and they do not read its high bits.
+  - An [operation without a given meaning](#operations-without-a-bit-exact-meaning), for example `G_FSIN`, is not in the closed list, so its result
+    must have the bank `VGPR`. An operation that can have a side effect is `UNSUPPORTED` in a function with register banks.
+  - One form can have a load with an `SGPR` result: the two functions start with the same loads and end with one store. The address space must
+    be 1 or 4. The claim is then about each value that the loads can give, so it assumes nothing about another lane or thread. This form can
+    also have a `G_FMUL` in an `SGPR`.
 - **Register bank selection on AArch64.** The new side can have the property `RegBankSelected` that the old side does not have, if both
   sides are `Legalized`. A register bank says where the bits are, and the value keeps the width of its type. So a bank has no effect on the
   claim, and a `COPY` between two banks is a copy of the bits. The tool accepts `GPR` for one scalar or pointer of at most 64 bits, and `FPR`

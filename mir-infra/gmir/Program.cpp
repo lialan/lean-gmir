@@ -214,6 +214,11 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         Shapes.at(num(d, "vreg")).Count == 1)
       Addresses.emplace(num(d, "vreg"),
                         first + entry.at(str(obj(ops[1]), "phys")));
+    // A copy has the value of its source, so it is the same entry register.
+    if (g.nodes[i].op == "COPY" && d.get("vreg"))
+      if (auto Src = obj(ops[1]).getInteger("vreg");
+          Src && Addresses.count(*Src) && PointerSpaces.count(*Src))
+        Addresses.emplace(num(d, "vreg"), Addresses.at(*Src));
     if (g.nodes[i].op == "G_MERGE_VALUES" && ops.size() == 3) {
       unsigned Lo = num(obj(ops[1]), "vreg"), Hi = num(obj(ops[2]), "vreg");
       if (Addresses.count(Lo) && Addresses.count(Hi))

@@ -130,7 +130,7 @@ if sys.argv[1] == "prove":
                                                             "prefix_flat_marked", "prefix_global_marked"), MEMORY),
                **dict.fromkeys(("body_id", "prefix_id"), "missing or different intrinsic context")}
     for name in WRONG:
-        assert (rows[name]["status"], rows[name]["reason"]) == ("UNSUPPORTED", reasons.get(name, "missing register bank")), (name, rows[name])
+        assert (rows[name]["status"], rows[name]["reason"]) == ("UNSUPPORTED", reasons.get(name, "pointer use")), (name, rows[name])
 else:
     command = [GMIR, "replay", "--strict", "--evidence", "store-context"]
     checked = json.loads(subprocess.check_output(command))

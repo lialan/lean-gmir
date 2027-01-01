@@ -74,6 +74,21 @@ std::optional<V> ScalarEffects::scan(Scalar &S, const Graph &Old,
   return std::nullopt;
 }
 
+// The first operation that is not a function of its operands, or that reads a
+// value of the context. The proof for an ordered list of accesses has neither.
+static std::string nameExtra(const Graph &Old, const Graph &New) {
+  for (const auto *G : {&Old, &New})
+    for (unsigned I = 0; I < G->nodes.size(); ++I) {
+      const auto &Op = G->nodes[I].op;
+      if (Op == "G_IMPLICIT_DEF" || Op == "G_FREEZE" || Op == "G_ANYEXT" ||
+          Op == "G_FFREXP")
+        return Op;
+      if (StringRef(Op).starts_with("G_INTRINSIC"))
+        return scalarOp(*G, I);
+    }
+  return "an operation with a choice or a context value";
+}
+
 std::optional<V> ScalarEffects::select(Scalar &S, const Graph &Old,
                                        const Graph &New, const Pair &P) {
   if (auto Result = scan(S, Old, New))
@@ -90,8 +105,8 @@ std::optional<V> ScalarEffects::select(Scalar &S, const Graph &Old,
     unsigned Prev = G.skipDebugValues(End - 1);
     return Prev && G.nodes[Prev - 1].op == "G_STORE";
   };
-  if (BankSelection && (S.memory || OldLoads || NewLoads || S.Workitem))
-    return gap("unsupported bank selection context");
+  if (BankSelection && S.Workitem)
+    return gap("workitem ID in a function with register banks");
   WaveExtensions = S.Wave && AnyExt && !S.choice;
   S.Reads = OldLoads || NewLoads;
   TerminalStores = EndsWithStore(Old, OldEnd) && EndsWithStore(New, NewEnd);
@@ -118,8 +133,8 @@ std::optional<V> ScalarEffects::select(Scalar &S, const Graph &Old,
   }
   if (S.Straight && ((AnyExt && !S.Divided) || S.choice || S.Wave ||
                      S.Workitem || S.Group || Frexp || (!AMDGPU && !AArch64)))
-    return gap("a nondeterministic operation or a context value together with "
-               "an indexed access or a block operation");
+    return gap(nameExtra(Old, New) + " together with " +
+               str(Old.facts, "straightCause"));
   // The single-store proof may only move a total computation into its prefix.
   auto MultipleStores = [](const Graph &G) {
     return llvm::count_if(G.nodes,
@@ -204,6 +219,8 @@ std::optional<V> ScalarEffects::select(Scalar &S, const Graph &Old,
     return gap("mixed effects");
   if (Frexp && (S.memory || S.Wave || S.Group || S.Workitem || S.Division))
     return gap("unsupported frexp context");
+  if (S.Wave && S.memory)
+    return gap("lane read in a function with a memory access");
   if (S.Wave || S.Group || S.Workitem) {
     const auto *GPU = Old.facts.getObject("amdgpu");
     if (!GPU || !New.facts.getObject("amdgpu") ||

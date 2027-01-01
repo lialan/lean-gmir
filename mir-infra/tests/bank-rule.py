@@ -48,6 +48,11 @@ def update(bank):
     return plain([X, *POINTER, f"%o:{bank}(i32) = G_ATOMICRMW_ADD %p(p1), %x :: (load store seq_cst (i32), addrspace 1)", "%r:vgpr(i32) = COPY %o(i32)"])
 
 
+def compare(bank):
+    return plain([X, Y, *POINTER, f"%o:{bank}(i32) = G_ATOMIC_CMPXCHG %p(p1), %x, %y :: (load store seq_cst seq_cst (i32), addrspace 1)",
+                  "%r:vgpr(i32) = COPY %o(i32)"])
+
+
 def split(bank):
     """Two loads of 16 bits for one load of 32 bits."""
     return ([*POINTER, "%r:_(i32) = G_LOAD %p(p1) :: (load (i32), addrspace 1)"],
@@ -141,7 +146,7 @@ RIGHT = {
     # A register without a bank can be different in each lane. It can read a register with one value for the wave.
     "early_partly": ([X, S, "%r:vgpr(i32) = G_ADD %x, %s"], [X, S, "%q:_(i32) = G_ADD %s, %x", "%r:vgpr(i32) = COPY %q(i32)"]),
     "early_uniform": plain([S, "%b:sgpr(i32) = COPY %s(i32)", "%r:vgpr(i32) = COPY %b(i32)"]),
-    "early_load": load("vgpr"), "early_update": update("vgpr"), "early_split": split("vgpr"), "early_store": written("vgpr"),
+    "early_load": load("vgpr"), "early_update": update("vgpr"), "early_compare": compare("vgpr"), "early_split": split("vgpr"), "early_store": written("vgpr"),
     # A literal is equal in all lanes, also without a bank. The legalizer makes such registers.
     "early_literal": ([S, "%k:sgpr(i32) = G_CONSTANT i32 255", "%b:sgpr(i32) = G_AND %s, %k", "%r:_(i32) = COPY %b(i32)"],
                       [S, "%k:_(i32) = G_CONSTANT i32 255", "%b:sgpr(i32) = G_AND %s, %k", "%r:_(i32) = COPY %b(i32)"]),
@@ -206,7 +211,7 @@ WRONG |= {f"{start}_{name}_lane": changed(lines) for start in ("early", "later")
     "fsqrt": [FLOAT, "%g:sgpr(f32) = G_FSQRT %f", "%b:sgpr(i32) = G_BITCAST %g(f32)"],
     "fcmp": [FLOAT, "%g:sgpr(f32) = COPY $sgpr1", "%b:sgpr(i32) = G_FCMP floatpred(olt), %f(f32), %g"]}.items()}
 # An access with an SGPR result. The last row is a right load: its address is equal in all lanes. The model has no statement about it.
-ACCESS = {"early_load_scalar": load("sgpr"), "early_update_scalar": update("sgpr"), "early_split_scalar": split("sgpr"),
+ACCESS = {"early_load_scalar": load("sgpr"), "early_update_scalar": update("sgpr"), "early_compare_scalar": compare("sgpr"), "early_split_scalar": split("sgpr"),
           "early_load_uniform": load("sgpr", UNIFORM)}
 RIGHT |= {f"later_{name}": changed(lines) for name, lines in LISTED.items()}
 UNLISTED = {f"{start}_{name}": changed(lines) for start in ("early", "later") for name, (_, lines) in OTHER.items()} | {
@@ -282,9 +287,8 @@ def check(rows):
         elif name in SELECTED and not REASONS[name]:
             assert (row["status"], row["scope"]) == ("PROVED", "Function"), (name, row)
         else:
-            # The binding refuses these two forms before the check of the bank rule.
-            reason = {"reduce_any_order": "unsupported register banks for G_VECREDUCE_FMAX",
-                      "early_class": "requires integer LLT and modeled bank"}.get(name, MEMORY if name in ACCESS else LANE)
+            # The binding refuses early_class before the check of the bank rule.
+            reason = "requires integer LLT and modeled bank" if name == "early_class" else MEMORY if name in ACCESS else LANE
             reason = REASONS.get(name, reason)
             assert (row["status"], row["reason"]) == ("UNSUPPORTED", reason), (name, row)
 

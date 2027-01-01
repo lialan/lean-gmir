@@ -231,7 +231,9 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
         field(o, "class") == V(nullptr) &&
         (field(o, "bank") == V(nullptr) ||
          (AArch64 && fitsAArch64Bank(o, PtrLanes, PtrWidth)) ||
-         (FinalStore && o.getString("bank") == "SGPR"))) {
+         (FinalStore && o.getString("bank") == "SGPR") ||
+         (Banked &&
+          (o.getString("bank") == "SGPR" || o.getString("bank") == "VGPR")))) {
       unsigned AS;
       if (Ptr) {
         AS = num(*Ptr, "addressSpace");
@@ -249,6 +251,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
       }
       auto r = num(o, "vreg");
       pointers.emplace(r, AS);
+      if (auto Bank = o.getString("bank"); Bank && gpu)
+        Banks.emplace(r, *Bank);
       if ((PointerBits || StoreAddress) && Ptr &&
           Ptr->getInteger("indexWidth") == PtrWidth)
         FullIndexPointers.insert(r);
@@ -436,11 +440,34 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
       continue;
     }
     if (const auto *Operations = mi.getArray("opaque")) {
-      if (Banked || HasVCC)
-        return fail("unsupported register banks for " + n.op);
+      // The claim is about one lane. A register of the bank SGPR has one value
+      // for the wave. So the result of a function can have this bank only if
+      // all operands have it. bindGMIR also has the closed list of operations
+      // that can write this bank. A value from the memory has no operands, so
+      // it never has this bank. An event is not a function of its operands,
+      // and it has no rule here.
+      auto InBank = [&](const V &Lane, StringRef Bank) {
+        auto It = Banks.find(integer(arr(Lane)[0]));
+        return It != Banks.end() && It->second == Bank;
+      };
       std::map<unsigned, A> Results;
       for (const auto &Item : *Operations) {
         const auto &Op = obj(Item);
+        if (Banked || HasVCC) {
+          bool Memory = str(Op, "name") == "memory value";
+          auto IsScalar = [&](const V &Lane) { return InBank(Lane, "SGPR"); };
+          auto HasBank = [&](const V &Lane) {
+            return IsScalar(Lane) || InBank(Lane, "VGPR");
+          };
+          const auto &Args = array(Op, "args"), &Dsts = array(Op, "dsts");
+          if (flag(Op, "event") || !llvm::all_of(Args, HasBank) ||
+              !llvm::all_of(Dsts, HasBank))
+            return fail("unsupported register banks for " + n.op);
+          if (Memory && llvm::any_of(Dsts, IsScalar))
+            return fail("SGPR result of a memory access");
+          if (llvm::any_of(Dsts, IsScalar) && !llvm::all_of(Args, IsScalar))
+            return fail("lane-varying input to scalar bank");
+        }
         for (const auto &Arg : array(Op, "args"))
           if (!values.count(integer(arr(Arg)[0])))
             return fail("missing operand of " + n.op);
@@ -749,6 +776,12 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
         else
           VectorUse |= Bank == "VGPR" || Bank == "VCC";
       }
+      // A scalar load reads one time for the wave. This is the read of each
+      // lane only for a uniform address in shared memory. Refuse each one.
+      if (Load && ScalarDef)
+        return fail("SGPR result of a memory access");
+      if ((ReadAny || CopySCC) && memory)
+        return fail("lane read in a function with a memory access");
       if (ScalarDef && VectorUse && !Lane && !ReadAny && !CopySCC)
         return fail("lane-varying input to scalar bank");
     }
@@ -1139,14 +1172,22 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
       bool ComputeAddress = StoreAddress && FullIndexPointers.count(d) &&
                             (n.op == "G_CONSTANT" || n.op == "G_PTR_ADD" ||
                              n.op == "G_INTTOPTR");
+      // The bank selection copies a uniform address to a VGPR.
+      auto From = x.getInteger("vreg");
+      bool PointerCopy = gpu && n.op == "COPY" && From && pointers.count(d) &&
+                         pointers.count(*From) &&
+                         pointers.at(*From) == pointers.at(d);
       if ((merge && pointers.count(d) && w != 64) ||
           (FinalStore && pointers.count(d) && !pointers.at(d) && !merge &&
-           !ComputeAddress && !PointerInput) ||
+           !ComputeAddress && !PointerInput && !PointerCopy) ||
           end || (ScalarBooleans.count(d) && n.op != "G_ICMP"))
         return fail("memory operands");
-      if (!merge && !ComputeAddress && !PointerInput && pointers.count(d) &&
-          (n.op != "COPY" || !x.get("phys") ||
-           !StringRef(str(x, "phys")).starts_with("VGPR"))) {
+      // An address in an SGPR is the same address for each lane.
+      StringRef Entry = x.getString("phys").value_or("");
+      if (!merge && !ComputeAddress && !PointerInput && !PointerCopy &&
+          pointers.count(d) &&
+          (n.op != "COPY" || !(Entry.starts_with("VGPR") ||
+                               (gpu && Entry.starts_with("SGPR"))))) {
         bool Computes = n.op == "G_CONSTANT" || n.op == "G_PTR_ADD" ||
                         n.op == "G_INTTOPTR";
         std::string Property = "a pointer result in a function with a "
@@ -1165,8 +1206,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
         return fail("unsupported " + n.op + ": " + Property);
       }
       for (unsigned k = 1; k < a.size(); ++k)
-        if ((obj(a[k]).get("vreg") &&
-             pointers.count(num(obj(a[k]), "vreg")) &&
+        if ((obj(a[k]).get("vreg") && pointers.count(num(obj(a[k]), "vreg")) &&
+             !PointerCopy &&
              !(ComputeAddress && n.op == "G_PTR_ADD" && k == 1)) ||
             (obj(a[k]).get("phys") && pointers.count(d) && !PointerInput &&
              pairReg(str(obj(a[k]), "phys")) != (w == 64)))
