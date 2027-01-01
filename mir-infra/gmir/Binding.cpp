@@ -2868,11 +2868,11 @@ static bool isFloatOperation(const O &Facts, const Node &N, bool ReadFP,
          N.op == "G_MERGE_VALUES" || N.op == "G_UNMERGE_VALUES" ||
          N.op == "G_BUILD_VECTOR" || N.op == "G_CONCAT_VECTORS" ||
          N.op == "S_ENDPGM" || N.op == "SI_RETURN" ||
-         N.op == "G_EXTRACT_VECTOR_ELT" || N.op == "G_IS_FPCLASS" ||
-         N.op == "G_FCMP" || N.op == "G_ICMP" || N.op == "S_NOP" ||
-         N.op == "G_IMPLICIT_DEF" || N.op == "IMPLICIT_DEF" ||
-         N.op == "G_FREEZE" || isOpaqueFunction(N.op) || isOpaqueEvent(N.op) ||
-         convertedByte(N.op);
+         N.op == "SI_RETURN_TO_EPILOG" || N.op == "G_EXTRACT_VECTOR_ELT" ||
+         N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "G_ICMP" ||
+         N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF" ||
+         N.op == "IMPLICIT_DEF" || N.op == "G_FREEZE" ||
+         isOpaqueFunction(N.op) || isOpaqueEvent(N.op) || convertedByte(N.op);
 }
 
 std::set<std::string> registerUnits(StringRef Name) {
