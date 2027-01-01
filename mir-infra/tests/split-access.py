@@ -233,6 +233,10 @@ PICKED = {
     # LLVM can read a different value for each use of the G_ZEXT.
     "pick_two_uses": ([HALF, pick("c", "s8"), "%z:_(s16) = G_ZEXT %c(s8)", "%u:_(s16) = G_ADD %z, %z", merge("u", "n")],
                       [*LOADED, pick("v"), merge("v", "l")], N, None),
+    # The flag inbounds together with an arbitrary value of the old side. In the second case the sum with the flag is after the end.
+    "in_pick": ([HALF, pick("u"), merge("u", "n")], [PAIR[0], *at(1, flags="nuw inbounds "), *PAIR[3:], LOADED[-1], pick("v"), merge("v", "l")], P, None),
+    "in_pick_past": ([HALF, pick("u"), merge("u", "n")],
+                     [PAIR[0], *at(3, "t", "inbounds "), *at(-2, base="%t"), *PAIR[3:], LOADED[-1], pick("v"), merge("v", "l")], N, None),
     # A frozen value has no rule here.
     "pick_frozen": ([HALF, pick("u"), "%f:_(s16) = G_FREEZE %u", merge("f", "n")], [*LOADED, pick("v"), merge("v", "l")], S, None),
 }
