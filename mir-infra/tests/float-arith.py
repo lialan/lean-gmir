@@ -87,6 +87,18 @@ def check_signed_zero():
     assert rows["shared_value"]["witness"][1][1][2] == [0, 0x3F800000]
 
 
+def check_epilog():
+    """The main part of a shader returns registers to its epilog. They are observed in the same way as the ones of SI_RETURN."""
+    def body(*code):
+        return ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", *code, "$vgpr0 = COPY %2(f32)", "SI_RETURN_TO_EPILOG implicit $vgpr0"]
+    add = "%2:_(f32) = G_FADD %0, %1"
+    cases = {"swapped_sum": ((), body(add), body("%2:_(f32) = G_FADD %1, %0")),
+             "wrong_sum": ((), body(add), body("%2:_(f32) = G_FADD %0, %0"))}
+    rows = json.loads(compare("epilog", cases, 4).stdout)["runs"][0]["functions"]
+    assert {name: row["status"] for name, row in rows.items()} == {"swapped_sum": "PROVED", "wrong_sum": "REFUTED"}, rows
+    assert all(row["scope"] == "Function" and row["theorem"] == "programVerified" for row in rows.values()), rows
+
+
 def check_legalizer():
     result = subprocess.run([gm, "pass", source, "--forward", "--strict-ci", "--no-cache",
                              "--output", "roots"], capture_output=True)
@@ -114,9 +126,10 @@ def check_legalizer():
 if sys.argv[1] == "prove":
     check_arithmetic()
     check_signed_zero()
+    check_epilog()
     check_legalizer()
 else:
-    for directory in ("arithmetic", "signed-zero", "roots"):
+    for directory in ("arithmetic", "signed-zero", "epilog", "roots"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", directory]))
         assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
         assert result["summary"] == json.loads(Path(directory, "report.json").read_bytes())["summary"]
