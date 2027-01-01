@@ -24,24 +24,38 @@ Inventory inventory(const fs::path &root) {
   }
   return files;
 }
-// A worker writes its own evidence. The parent still checks the complete
-// inventory, including artifacts that were only read during strict replay.
+// The parent checks the complete inventory, including artifacts that were only
+// read during strict replay.
 [[noreturn]] void Evidence::sendAnswer(const Options &Opt, O Row, O Locals,
-                                       A Proofs) {
+                                       A Proofs, V Checks) {
   A Files;
   for (const auto &Path : expected)
     Files.push_back(Path.filename().string());
   save(Opt.tmp / "answer", bytes(O{{"row", std::move(Row)},
                                    {"files", std::move(Files)},
                                    {"proofs", std::move(Proofs)},
+                                   {"checks", std::move(Checks)},
                                    {"locals", std::move(Locals)}}));
   ::_exit(0);
 }
 
 O Evidence::readAnswer(const Options &Opt, const WorkerResult &Worker) {
   auto Reply = parse(readFile((Worker.Dir / "answer").native()), true, 264);
-  for (const auto &File : array(obj(Reply), "files"))
-    expected.insert(Opt.out / File.getAsString()->str());
+  auto Staged = Worker.Dir / StagedFiles;
+  bool Copy = fs::exists(Staged);
+  for (const auto &File : array(obj(Reply), "files")) {
+    auto Name = File.getAsString()->str();
+    bool Fresh = expected.insert(Opt.out / Name).second;
+    if (!Copy)
+      continue;
+    // The functions of an interface share the file premises.lean.
+    auto Text = readFile((Staged / Name).native());
+    if (Fresh)
+      save(Opt.out / Name, Text);
+    else
+      require(readFile((Opt.out / Name).native()) == Text,
+              "two workers wrote " + Name);
+  }
   fs::remove_all(Worker.Dir);
   return std::move(*Reply.getAsObject());
 }

@@ -16,6 +16,9 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include <algorithm>
+#include <fstream>
+#include <map>
+#include <utility>
 
 namespace mir {
 // Write the fixed target values of an interface into the binding. The captured
@@ -146,6 +149,38 @@ struct PassRun : ProofRun {
   std::string Function;
   // The facts of the current pair.
   IRFacts Facts;
+  // In a worker of a new run, the file that tells the parent which parts of
+  // the function began and ended. See toolError.
+  fs::path Steps;
+  void step(const Twine &Line) {
+    if (!Steps.empty())
+      std::ofstream(Steps, std::ios::app) << (Line + "\n").str();
+  }
+  // The reason of a function whose worker has no answer. It is only text: no
+  // field of the row has the status of a part that ended. The worker can stop
+  // during a write, so ignore an incomplete line.
+  static std::string toolError(const WorkerResult &Worker) {
+    auto File = Worker.Dir / "steps";
+    auto Text = fs::exists(File) ? readFile(File.native()) : std::string();
+    std::string Current, Ended;
+    SmallVector<StringRef> Lines;
+    StringRef(Text).rsplit('\n').first.split(Lines, '\n', -1, false);
+    if (StringRef(Text).contains('\n'))
+      for (auto Line : Lines) {
+        auto [Word, Rest] = Line.split(' ');
+        if (Word == "begin") {
+          Current = Rest;
+          continue;
+        }
+        auto [Part, Status] = Rest.split(' ');
+        Current.clear();
+        Ended += ("; the direction " + Part + " ended with " + Status).str();
+      }
+    auto Where = Current == "regions" ? std::string(" in the regions")
+                 : Current.empty()    ? std::string()
+                                      : " in the direction " + Current;
+    return "error of the tool" + Where + ": " + Worker.Error + Ended;
+  }
   V SavedReport = nullptr;
   const O &savedEntry(const O &Binding, bool Reverse, bool Local) {
     if (SavedReport == V(nullptr))
@@ -277,10 +312,20 @@ struct PassRun : ProofRun {
             "invalid unresolved proof diagnostic");
     return Reason;
   }
-  // If the readings of an undefined value differ, a proof and a counterexample
-  // have different program pairs (bindGMIR).
   std::string prove(const O &Binding, O &Row, unsigned I, bool Reverse = false,
                     bool Local = false) {
+    if (Local)
+      return proveReadings(Binding, Row, I, Reverse, Local);
+    StringRef Direction = Reverse ? "old_refines_new" : "new_refines_old";
+    step("begin " + Direction);
+    auto Status = proveReadings(Binding, Row, I, Reverse, Local);
+    step("end " + Direction + " " + Status);
+    return Status;
+  }
+  // If the readings of an undefined value differ, a proof and a counterexample
+  // have different program pairs (bindGMIR).
+  std::string proveReadings(const O &Binding, O &Row, unsigned I, bool Reverse,
+                            bool Local) {
     auto Conclusions = Binding.getString("conclusions");
     if (!Conclusions || Local)
       return proveOne(Binding, Row, I, Reverse, Local, std::nullopt, Binding,
@@ -740,12 +785,33 @@ struct PassRun : ProofRun {
     }
     Row["premises"] = std::move(Premises);
   }
+  // A function with this status has no claim, so a replay has nothing to check.
+  void rejectToolErrors() const {
+    auto Path = opt.out / "report.json";
+    if (!fs::exists(Path))
+      return;
+    auto Text = readFile(Path.native());
+    if (!StringRef(Text).contains("\"TOOL_ERROR\""))
+      return;
+    auto Report = parse(Text, true, 264);
+    std::set<std::string> Names;
+    for (const auto &Run : array(obj(Report), "runs"))
+      for (const auto &[Name, Row] : object(obj(Run), "functions"))
+        if (str(obj(Row), "status") == "TOOL_ERROR")
+          Names.insert(Name.str());
+    require(Names.empty(), "the evidence has no answer for the function " +
+                               (Names.empty() ? "" : *Names.begin()) +
+                               ", which has the status TOOL_ERROR: make the "
+                               "evidence again");
+  }
   V runOne() {
     auto &o = opt;
     Diagnostic Job(o.replay ? "replay" : "request",
                    o.replay ? "REPLAY_FAILED" : "INVALID_REQUEST",
                    (o.replay ? o.out : o.source).native());
     V req = o.replay ? load(o.out / "request.json") : request(o);
+    if (o.replay)
+      rejectToolErrors();
     bool Partial = o.PR && o.BaseLLC.empty() &&
                    (o.command == "expectation" || o.command == "diff");
     bool Retry = Partial && o.replay && fs::exists(o.out / "unsupported.json");
@@ -939,9 +1005,36 @@ struct PassRun : ProofRun {
       functions[Name] = std::move(Row);
       counts[Status] = counts.getInteger(Status).value_or(0) + 1;
     };
+    // In a new run, an error of one function gives a row for this function, and
+    // the other functions keep their rows. For this, each proof runs in a
+    // worker, also if there is only one job. In a replay, each error rejects
+    // the evidence.
+    const bool Contain = !o.replay;
+    std::map<std::string, unsigned> Started;
     auto Collect = [&] {
-      auto Worker = finishWorker("function worker stopped");
+      auto Worker = finishWorker("function worker stopped", Contain);
+      if (!Worker.Error.empty()) {
+        // The worker had its own directory for its files. Only the binding is
+        // in the evidence.
+        unsigned Index = Started.at(Worker.Name);
+        auto Binding = o.out / ("binding-" + std::to_string(Index) + ".json");
+        Files.expected.erase(Binding);
+        fs::remove(Binding);
+        auto Reason = toolError(Worker);
+        fs::remove_all(Worker.Dir);
+        Diagnostic Error("proof", "TOOL_ERROR", o.source.native());
+        Error.Fields["function"] = Worker.Name;
+        Error.Fields["pair"] = Index;
+        Error.emit(Reason);
+        Record(Worker.Name, O{{"status", "TOOL_ERROR"},
+                              {"reason", Reason},
+                              {"comparison", Comparison},
+                              {"index", Index}});
+        return;
+      }
       auto Reply = Files.readAnswer(o, Worker);
+      if (const auto *Checks = Reply.getObject("checks"))
+        State.receive(*Checks);
       if (Proofs)
         Proofs->collect(array(Reply, "proofs"));
       for (const auto &Entry : object(Reply, "locals"))
@@ -1037,12 +1130,27 @@ struct PassRun : ProofRun {
         unchanged.push_back(fn);
         continue;
       }
+      bool NotTotal =
+          o.Total &&
+          (kind == "Branch" || kind == "Selected" || kind == "Memory" ||
+           kind == "Choice" || obj(binding).getObject("wave") ||
+           obj(binding).get("sourceNumberChoices") ||
+           obj(binding).get("opaque") || obj(binding).get("freeOrder") ||
+           obj(binding).getString("frexp") == "source-specialization");
+      bool Proves = !o.diffOnly && !NotTotal && kind != "UNKNOWN" &&
+                    kind != "UNSUPPORTED" && kind != "NO_GMIR_CHANGE";
+      if (Proves && !std::exchange(needsModel, true))
+        bindModel();
+      // Until the library check has its success, only one worker runs.
+      bool Alone = Jobs == 1 || !State.audited;
       bool InWorker = false;
-      if (Jobs > 1 && State.audited && needsModel && kind != "UNKNOWN" &&
-          kind != "UNSUPPORTED") {
+      if (Proves && (Contain || !Alone)) {
         // A slow first function must not leave a slot idle. Keep completed
         // workers in input order until their diagnostics and claims are due.
-        waitForSlot(Running, Jobs, Collect);
+        if (Alone)
+          Drain();
+        else
+          waitForSlot(Running, Jobs, Collect);
         // A repeated statement must use the first local theorem and its
         // original claim path, including during strict replay.
         std::set<std::string> Statements;
@@ -1057,9 +1165,12 @@ struct PassRun : ProofRun {
           Drain();
 
         auto Dir = o.tmp / ("pair-" + std::to_string(i));
+        Started[fn] = i;
         pid_t Child = startWorker(Dir, fn, std::move(Statements));
         if (Child > 0) {
           ++Running;
+          if (Alone)
+            Drain();
           continue;
         }
         if (Child < 0) {
@@ -1071,6 +1182,12 @@ struct PassRun : ProofRun {
             Proofs->Pending.clear();
           InWorker = true;
           o.tmp = Dir;
+          if (Contain) {
+            reportToParent(Dir);
+            Steps = Dir / "steps";
+            o.out = Dir / StagedFiles;
+            require(fs::create_directory(o.out), "worker evidence directory");
+          }
         }
       }
       O NewClaims;
@@ -1124,12 +1241,7 @@ struct PassRun : ProofRun {
       };
       if (o.diffOnly && !Failed)
         status = "GMIR_CHANGE";
-      else if (o.Total &&
-               (kind == "Branch" || kind == "Selected" || kind == "Memory" ||
-                kind == "Choice" || obj(binding).getObject("wave") ||
-                obj(binding).get("sourceNumberChoices") ||
-                obj(binding).get("opaque") || obj(binding).get("freeOrder") ||
-                obj(binding).getString("frexp") == "source-specialization")) {
+      else if (NotTotal) {
         status = "UNSUPPORTED";
         row["reason"] = "totality requires a deterministic scalar program";
       } else if (kind == "ValueSlice") {
@@ -1144,15 +1256,9 @@ struct PassRun : ProofRun {
                 {"entry", field(B, "entry")},
                 {"returns", field(B, "returns")},
                 {"observations", field(B, "observations")}};
-        if (!needsModel)
-          bindModel();
-        needsModel = true;
         Slice["status"] = prove(B, Slice, i, false, true);
         row["valueSlice"] = std::move(Slice);
       } else if (kind == "Selected") {
-        if (!needsModel)
-          bindModel();
-        needsModel = true;
         auto &B = obj(binding);
         row["semanticProfile"] = field(B, "selected");
         for (const auto *Key : {"target", "features", "entry", "returns",
@@ -1164,6 +1270,7 @@ struct PassRun : ProofRun {
         status = prove(B, row, i);
         if (!flag(obj(req), "forward") &&
             (str(obj(req), "mode") == "expectation" || !o.Comparison.empty())) {
+          step("begin old_refines_new");
           O Reverse{{"direction", "old_refines_new"}};
           std::string Back = "UNKNOWN";
           if (B.getString("selected") == "machine-v1" || B.get("conditions")) {
@@ -1183,9 +1290,6 @@ struct PassRun : ProofRun {
         }
       } else if (kind == "Branch" || kind == "Control" || kind == "Memory" ||
                  kind == "Choice") {
-        if (!needsModel)
-          bindModel();
-        needsModel = true;
         auto &b = obj(binding);
         status = prove(b, row, i);
         row["semanticKey"] = sha(bytes(binding));
@@ -1228,6 +1332,7 @@ struct PassRun : ProofRun {
           row["gaps"] = A{O{{"name", "nondeterministic-value"}}};
         }
         if (!flag(obj(req), "forward")) {
+          step("begin old_refines_new");
           O reverse = b;
           if (needsReverseBinding(b)) {
             // Target coins and source witnesses are directional. Rebuild the
@@ -1296,9 +1401,6 @@ struct PassRun : ProofRun {
           RecordReverse(std::move(rev), ReverseStatus);
         }
       } else if (kind == "Rule") {
-        if (!needsModel)
-          bindModel();
-        needsModel = true;
         auto &b = obj(binding);
         status = prove(b, row, i);
         if (FileDiff) {
@@ -1314,6 +1416,7 @@ struct PassRun : ProofRun {
             bytes(A{field(b, "profile"), field(b, "entry"), field(b, "exit"),
                     field(b, "direction"), field(b, "dag")}));
         if (!flag(obj(req), "forward")) {
+          step("begin old_refines_new");
           auto &dag = object(b, "dag");
           A roots;
           for (auto &v : array(dag, "outputs"))
@@ -1387,6 +1490,7 @@ struct PassRun : ProofRun {
                         field(row, "admissible")}));
       if (!o.diffOnly && status != "UNSUPPORTED" &&
           obj(binding).getArray("regions")) {
+        step("begin regions");
         auto &b = obj(binding);
         auto forward = row.getString("forwardStatus").value_or(status);
         A results;
@@ -1451,7 +1555,8 @@ struct PassRun : ProofRun {
       row["status"] = status;
       if (InWorker)
         Files.sendAnswer(o, std::move(row), std::move(NewClaims),
-                         Proofs ? Proofs->workerProofs() : A{});
+                         Proofs ? Proofs->workerProofs() : A{},
+                         Alone ? V(State.send()) : V(nullptr));
       Record(fn, std::move(row));
     }
     Drain();

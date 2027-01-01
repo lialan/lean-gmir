@@ -1044,7 +1044,9 @@ The driver can import two independent MIR files in parallel. If it must make bot
 [the library check](#the-check-of-the-lean-library), the check of the library and the model trust
 check, it can also run them in parallel. Both must have a success, from a real check or from the
 store, before the driver distributes independent functions or rewrites among workers. These workers
-do not make the two checks and do not use the store. Each distinct rewrite in a batch is checked
+do not make the two checks and do not use the store. Before that, one worker at a time checks the functions of a comparison, and its
+first accepted claim starts the two checks. With `GMIR_JOBS=1`, each function also has its own worker, so that
+[an error in one function](supported.md#an-error-in-one-function) does not stop the command. Each distinct rewrite in a batch is checked
 once. Results follow input order, including repeated files. Set `GMIR_JOBS` to a number from 1 to 4
 to choose the worker limit. The default is up to four workers.
 With N workers, up to N Lean processes run at the same time. This is also true for a comparison with `--interface`

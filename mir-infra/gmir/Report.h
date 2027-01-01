@@ -9,10 +9,13 @@ struct Verdict {
   unsigned Licensed = 0;
   // Open claims that a larger time limit can decide.
   unsigned Timeouts = 0;
+  // The errors of the tool, and the compilers that failed.
   unsigned Errors = 0;
+  unsigned ToolErrors = 0;
   void add(const O &counts) {
     auto count = [&](StringRef k) { return counts.getInteger(k).value_or(0); };
-    Errors += count("COMPILATION_FAILURE");
+    Errors += count("COMPILATION_FAILURE") + count("TOOL_ERROR");
+    ToolErrors += count("TOOL_ERROR");
     proven += count("PROVED");
     Licensed += count("LICENSED");
     refuted += count("REFUTED");

@@ -26,6 +26,9 @@ class Diagnostic {
 public:
   O Fields;
   void (*OnError)(StringRef Reason) = nullptr;
+  // Each fatal error of this process, with the code of the operation. A child
+  // process uses it to tell its parent why it stops.
+  static void (*OnFatal)(StringRef Code, StringRef Reason);
   // Borrow the original layout only during file delta application.
   const V *OldMIR = nullptr;
   Diagnostic(StringRef Stage, StringRef Code, StringRef File);

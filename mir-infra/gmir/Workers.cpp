@@ -4,12 +4,16 @@
 //
 //===----------------------------------------------------------------------===//
 #include "Workers.h"
+#include "Diagnostic.h"
 #include "llvm/ADT/STLExtras.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <fcntl.h>
+#include <fstream>
+#include <limits>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <utility>
@@ -19,6 +23,13 @@ namespace {
 // The paths below are created by this process only. Never execute a source
 // file from the evidence directory, even following a successful comparison.
 fs::path Scratch;
+
+// The status of a child process: its exit code, or the negative number of the
+// signal that stopped it.
+constexpr int LostWorker = std::numeric_limits<int>::min();
+int decode(int Status) {
+  return WIFEXITED(Status) ? WEXITSTATUS(Status) : -WTERMSIG(Status);
+}
 
 // A proof can exit through require() or stopReplay(). Even on these paths the
 // parent must wait for its workers before removing their scratch directories.
@@ -34,13 +45,50 @@ struct WorkerProcess {
     int Status;
     while (::waitpid(PID, &Status, 0) < 0)
       if (errno != EINTR)
-        return -1;
-    return WIFEXITED(Status) ? WEXITSTATUS(Status) : -1;
+        return LostWorker;
+    return decode(Status);
   }
 };
 std::deque<WorkerProcess> Workers;
 
+// The codes of the errors that belong to one function: its binding and its
+// evidence, the text of a claim or a Lean bridge that stopped, and the answer
+// of Lean. An error with another code ends the run. Examples are LEAN_AUDIT
+// for the check of the library, and an unknown code.
+constexpr StringLiteral FunctionErrors[] = {"EVIDENCE_FAILED", "LEAN_BRIDGE",
+                                            "LEAN_RESULT"};
+
+// Why a worker has no answer, or an empty text if this must end the run.
+std::string functionError(int Status, const fs::path &Dir) {
+  if (Status < 0 && Status != LostWorker)
+    return "the worker process of the function stopped with signal " +
+           std::to_string(-Status) + " (" + ::strsignal(-Status) + ")";
+  auto File = Dir / "error";
+  if (Status != 2 || !fs::exists(File))
+    return {};
+  auto Error = json::parse(readFile(File.native()));
+  if (!Error) {
+    consumeError(Error.takeError());
+    return {};
+  }
+  const auto &Fields = obj(*Error);
+  return llvm::is_contained(FunctionErrors, str(Fields, "code"))
+             ? str(Fields, "reason")
+             : std::string();
+}
+
+fs::path ErrorFile;
 } // namespace
+
+// The process is about to exit, so an error here cannot be fatal too. Without
+// a complete file, the parent ends the run.
+void reportToParent(const fs::path &Dir) {
+  ErrorFile = Dir / "error";
+  Diagnostic::OnFatal = [](StringRef Code, StringRef Reason) {
+    std::ofstream(ErrorFile, std::ios::binary)
+        << bytes(O{{"code", Code.str()}, {"reason", Reason.str()}});
+  };
+}
 
 void setWorkerScratch(const fs::path &Dir) { Scratch = Dir; }
 
@@ -67,6 +115,7 @@ pid_t startWorker(const fs::path &Dir, StringRef Name,
     return Child;
   Workers.clear();
   Scratch.clear();
+  Diagnostic::OnFatal = nullptr;
   std::error_code Error;
   if (!fs::create_directory(Dir, Error))
     ::_exit(127);
@@ -78,13 +127,18 @@ pid_t startWorker(const fs::path &Dir, StringRef Name,
   return 0;
 }
 
-WorkerResult finishWorker(StringRef Error) {
+WorkerResult finishWorker(StringRef Error, bool Contain) {
   auto Worker = std::move(Workers.front());
   Workers.pop_front();
   int Status = Worker.wait();
   auto Log = Worker.Result.Dir / "log";
   if (fs::exists(Log))
     errs() << readFile(Log.native());
+  if (Contain && Status) {
+    Worker.Result.Error = functionError(Status, Worker.Result.Dir);
+    if (!Worker.Result.Error.empty())
+      return std::move(Worker.Result);
+  }
   require(Status >= 0 && Status != 127, Error);
   if (Status)
     std::exit(Status);
@@ -105,7 +159,7 @@ void waitForSlot(unsigned &Running, unsigned Jobs,
     return !Worker.ExitCode && Worker.PID == Child;
   });
   require(It != Workers.end(), "lost worker");
-  It->ExitCode = WIFEXITED(Status) ? WEXITSTATUS(Status) : -1;
+  It->ExitCode = decode(Status);
   --Running;
   while (!Workers.empty() && Workers.front().ExitCode)
     Collect();

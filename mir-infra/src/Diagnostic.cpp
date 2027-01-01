@@ -13,6 +13,7 @@
 
 namespace mir {
 thread_local Diagnostic *Diagnostic::Current = nullptr;
+void (*Diagnostic::OnFatal)(StringRef Code, StringRef Reason) = nullptr;
 thread_local std::string DiagnosticPlace::Text;
 thread_local std::string DiagnosticPlace::Opcode;
 
@@ -137,6 +138,9 @@ void Diagnostic::clearEdit() {
 
 void Diagnostic::reportError(StringRef What) {
   auto Reason = DiagnosticPlace::describe(What);
+  if (OnFatal)
+    OnFatal(Current ? Current->Fields.getString("code").value_or("") : "",
+            Reason);
   if (Current) {
     if (Current->OnError)
       Current->OnError(Reason);

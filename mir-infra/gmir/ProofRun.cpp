@@ -10,6 +10,7 @@
 #include "Report.h"
 #include "Workers.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Program.h"
 #include <unistd.h>
 #include <utility>
 
@@ -391,6 +392,11 @@ void ProofRun::requireSolver() {
   Args.push_back("solver");
   auto Output = opt.tmp / "solver";
   std::string Error;
+  // No function has an answer without the bridge, so this ends the run.
+  if (!sys::findProgramByName(Args.front())) {
+    Diagnostic::OnFatal = nullptr;
+    require(false, "executable not found: " + Args.front());
+  }
   if (runCommand(Args, Output, {}, 150, {}, Error) != NotStarted)
     return;
   auto Text = readFile(Output.native());
@@ -698,6 +704,30 @@ O ProofRun::refutedPremises() {
   return O{{"status", "satisfiable"}, {"basis", "counterexample"}};
 }
 
+// The state that a worker can change if it runs alone. The parent makes the
+// identity of the model before it starts a worker.
+O CommandChecks::send() const {
+  O Answers;
+  for (const auto &[Query, Answer] : PremiseAnswers)
+    Answers[Query] = O(Answer);
+  return O{{"audited", audited},
+           {"libraryRuns", LibraryRuns},
+           {"storedChecks", O(StoredChecks)},
+           {"solverChecked", SolverChecked},
+           {"premiseAnswers", std::move(Answers)},
+           {"premiseClaims", A(PremiseClaims)}};
+}
+void CommandChecks::receive(const O &Sent) {
+  audited = flag(Sent, "audited");
+  LibraryRuns = num(Sent, "libraryRuns");
+  StoredChecks = object(Sent, "storedChecks");
+  SolverChecked = flag(Sent, "solverChecked");
+  for (const auto &[Query, Answer] : object(Sent, "premiseAnswers"))
+    PremiseAnswers.try_emplace(Query.str(), obj(Answer));
+  for (const auto &Claim : array(Sent, "premiseClaims"))
+    PremiseClaims.insert(Claim.getAsString()->str());
+}
+
 // Add the checks of this command to its output.
 void CommandChecks::addChecks(O &Output) const {
   Output["libraryChecks"] = LibraryRuns;
@@ -746,9 +776,9 @@ int CommandChecks::finish(const Options &Base, const V &Result,
   if (const auto *Validation = obj(Result).getObject("validationCounts"))
     v.add(*Validation);
   return reportStatus(Base,
-                      Base.strict ? v.status()
-                      : v.refuted ? 4
-                                  : 0,
+                      Base.strict || v.ToolErrors ? v.status()
+                      : v.refuted                 ? 4
+                                                  : 0,
                       field(obj(Result), "summary"));
 }
 } // namespace mir

@@ -218,7 +218,7 @@ a report with more than one comparison. Diagnostics go to standard error.
 | `EMPTY` | Only in a summary: there was nothing to prove. All functions are unchanged, or you used `--diff-only`. | No change in generic MIR was checked. |
 | `EXPECTATION_REFUTED` | Only in a summary of `verify --pr`: each refuted comparison is between a test input and its expected output. | The expected output in the test does not refine the test input. This says nothing about the output of a compiler. |
 | `INVALID_INPUT` | The input is not well formed, or LLVM did not accept it. For a rewrite file, `reason` gives the line in the file if the tool can find it. | Nothing. |
-| `TOOL_ERROR` | A tool failed, or one of the compilers of `gmir review` failed. | Nothing. |
+| `TOOL_ERROR` | A tool failed, or one of the compilers of `gmir review` failed. In a comparison of two files, one function can have this status. See [an error in one function](#an-error-in-one-function). | Nothing. |
 
 A summary of more than one comparison uses the first line that applies:
 `TOOL_ERROR`, `INVALID_INPUT`, `REFUTED`, `PARTIAL`, `LICENSED`, `PROVED`, `TIMEOUT`, `UNKNOWN`,
@@ -227,6 +227,27 @@ A summary of more than one comparison uses the first line that applies:
 
 If one comparison has two directions, its status is the first of `REFUTED`, `TIMEOUT`, `UNKNOWN`,
 `LICENSED` and `PROVED` that one direction has.
+
+### An error in one function
+
+`gmir diff`, `gmir pass` and the other comparisons of MIR functions check each function in its own process. If the tool fails in this
+process, the function has the status `TOOL_ERROR` and the other functions keep their rows. These errors give such a row:
+
+- The process of the function stops, for example because the system stops it at a memory limit.
+- The process that starts Lean stops, or the tool cannot write the claim.
+- Data that the tool needs for the claim of this function is missing.
+
+`reason` has the text of the error and the direction in which it occurred. If the other direction ended before the error, `reason` also
+has its status word. This is only information: the row has no verdict, no claim and no witness, and the tool does not keep files of this
+function. So a counterexample in one direction can be only in `reason`. The summary has the verdict `TOOL_ERROR`, its field `errors`
+counts the function, and the exit code is 1, also without `--strict-ci` and also if a different function is `REFUTED`.
+
+Each other error ends the command with exit code 2 and without a report. Examples are an input that LLVM does not accept, a failed check of
+the Lean library, and a Lean installation that does not work. An error before the process of the function starts, when the tool reads the
+function and makes its model, also ends the command.
+
+A replay never makes such a row: each error rejects the evidence. Evidence with a `TOOL_ERROR` row is also rejected, because it has no answer
+for this function. Make the evidence again.
 
 ### Time limits
 
@@ -287,8 +308,8 @@ has effects that are not in the proof.
 | --- | --- | --- |
 | `gmir prove FILE` | 3 for `UNSUPPORTED`. 0 for `PROVED`, `LICENSED`, `REFUTED`, `TIMEOUT` and `UNKNOWN`. | The table above |
 | `gmir verify FILE...` | 1 for `TOOL_ERROR`, 2 for `INVALID_INPUT`, 3 for `UNSUPPORTED`. 0 for all other verdicts, also for `REFUTED`. | The table above |
-| `gmir diff`, `gmir pass`, `gmir offline` | 4 for `REFUTED`. 0 for all other verdicts. | The table above |
-| `gmir verify --mir-checks`, `gmir verify --pr`, `gmir review` | 4 for `REFUTED` and `EXPECTATION_REFUTED`. 0 for all other verdicts, also if a compiler failed. | The table above |
+| `gmir diff`, `gmir pass`, `gmir offline` | 1 for `TOOL_ERROR`, 4 for `REFUTED`. 0 for all other verdicts. | The table above |
+| `gmir verify --mir-checks`, `gmir verify --pr`, `gmir review` | 1 if a function has the status `TOOL_ERROR`, 4 for `REFUTED` and `EXPECTATION_REFUTED`. 0 for all other verdicts, also if a compiler failed. | The table above |
 | `gmir validate` | 0 for all verdicts, also for `REFUTED`. A replay that is not `ACCEPTED` changes this, see below. | The table above |
 | `gmir export-lean` | 0 if it printed a Lean file. The file can contain a proof or a counterexample. 9 for `TIMEOUT`, 5 for `UNKNOWN`, 3 for `UNSUPPORTED`. | No such option |
 | `gmir replay CERTIFICATE` | 0 if the certificate is accepted, for each verdict. 1 if it is rejected. With `--strict`, a rejection gives 2. 9 if the replay did not finish. | No such option |

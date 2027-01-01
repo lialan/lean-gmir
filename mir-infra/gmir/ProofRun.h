@@ -35,9 +35,9 @@ enum class Attempt { Proof, Refutation, Cycle, LongProof, AssumedProof };
 
 // Checks shared by the jobs of a command, including its function workers.
 struct CommandChecks {
-  // True if this session needed the library check and has its success.
-  // Function workers start only then, so no worker makes the check or uses the
-  // store, and the three fields below do not change in a worker.
+  // True if this session needed the library check and has its success. Before
+  // that, only one function worker runs at a time. It makes the check and uses
+  // the store, and its answer has the changes of this state.
   bool audited = false;
   // The real library checks of this command, and the key of each success that
   // it took from the store.
@@ -49,6 +49,8 @@ struct CommandChecks {
   // that the kernel checked in this process.
   std::map<std::string, O> PremiseAnswers;
   std::set<std::string> PremiseClaims;
+  O send() const;
+  void receive(const O &Sent);
   void addChecks(O &Output) const;
   void recordChecks(O &Report, const Options &Opt) const;
 
