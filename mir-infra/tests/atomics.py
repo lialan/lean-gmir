@@ -35,6 +35,17 @@ def body(lines, outputs):
     return ["bb.0:", "liveins: " + ", ".join(f"$vgpr{i}" for i in range(7)), *entry, *lines, *copies, end]
 
 
+SCALAR = ["%p:_(p1) = COPY $sgpr0_sgpr1", "%q:_(p1) = COPY $sgpr2_sgpr3", "%l:_(p3) = COPY $sgpr6", "%f:_(p0) = COPY $sgpr8_sgpr9",
+          "%x:_(i32) = COPY $sgpr4", "%y:_(i32) = COPY $sgpr5", "%k:_(i32) = COPY $sgpr1"]
+
+
+def scalar(lines, end=()):
+    """Each input is in an SGPR. Without `end` the block has no terminator, and the last memory is the only result."""
+    used = set(re.findall(r"%(\w+)", " ".join([*lines, *end])))
+    return ["bb.0:", "liveins: " + ", ".join(f"$sgpr{i}" for i in range(10)),
+            *(line for line in SCALAR if line[1:line.index(":")] in used), *lines, *end]
+
+
 def module(cases, side):
     """The cases of one file have one target. An AArch64 body has its own return."""
     arm = any("RET_ReallyLR" in line for case in cases.values() for line in case[side])
@@ -145,6 +156,20 @@ EQUAL = {
     "two_updates": pair([update("ADD"), update("OR", "y", pointer="q", result="s"), DEAD],
                         [update("ADD"), update("OR", "y", pointer="q", result="s")], ["r", "s"]),
 }
+
+
+def space(line, pointer):
+    """The same access through the local pointer %l or the flat pointer %f."""
+    number = {"l": 3, "f": 0}[pointer]
+    return line.replace("%p(p1)", f"%{pointer}(p{number})").replace(", addrspace 1", f", addrspace {number}" if number else "")
+
+
+NEGATED = ["%zero:_(i32) = G_CONSTANT i32 0", "%n:_(i32) = G_SUB %zero, %x", update("ADD", "n")]
+EQUAL |= {
+    "scalar_global": (scalar([update("SUB")]), scalar(NEGATED), "PROVED", ""),
+    "scalar_local": (scalar([space(update("SUB"), "l")]), scalar([*NEGATED[:2], space(NEGATED[2], "l")]), "PROVED", ""),
+    "scalar_flat": (scalar([space(update("SUB"), "f")]), scalar([*NEGATED[:2], space(NEGATED[2], "f")]), "PROVED", ""),
+}
 # The usual output of the legalizer of AArch64, for an operation with 8 bits.
 ARM_ENTRY = ["bb.0:", "liveins: $x0, $w1, $w2", "%p:_(p0) = COPY $x0", "%x:_(i32) = COPY $w1", "%y:_(i32) = COPY $w2", *SMALL]
 ARM_EXIT = ["$w0 = COPY %z(i32)", "RET_ReallyLR implicit $w0"]
@@ -172,6 +197,13 @@ WRONG = {
     "store_value": pair([STORE], [STORE.replace("%x", "%y")], [], "REFUTED"),
     "success_true": pair([cmpxchg(True), FLAG], [cmpxchg(True), "%z:_(i32) = G_CONSTANT i32 1"], ["r", "z"], "REFUTED"),
     "load_address": pair([LOAD], [LOAD.replace("%p", "%q")], status="REFUTED"),
+}
+OLD_VALUE = ["S_ENDPGM 0, implicit %r(i32)"]
+WRONG |= {
+    "scalar_operation": (scalar([update("ADD")]), scalar([update("SUB")]), "REFUTED", ""),
+    "scalar_pointer": (scalar([update("ADD")]), scalar([update("ADD", pointer="q")]), "REFUTED", ""),
+    "scalar_old_value": (scalar([update("ADD")], OLD_VALUE), scalar([update("ADD", result="o"), "%r:_(i32) = G_ADD %o, %x"], OLD_VALUE),
+                         "REFUTED", ""),
 }
 ACCESSES = ": the order, the number or the attributes of the memory accesses is different"
 TWICE = [update("ADD", "one"), update("ADD", "one", result="s")]
@@ -247,6 +279,8 @@ REFUSED = {
                            [LOCAL, FLAT, update("ADD", "y", pointer="l", result="s").replace("p1", "p3").replace("addrspace 1", "addrspace 3"),
                             update("ADD", pointer="g").replace("p1", "p0").replace(", addrspace 1", "")], status="UNSUPPORTED",
                            detail="address spaces 0 and 3 can name the same memory"),
+    # The pointer and the word are two views of one register.
+    "overlap": (scalar([update("ADD", "k")]), scalar([update("ADD", "k"), DEAD]), "UNSUPPORTED", "overlapping GPU views"),
     "high_bits": pair([*SMALL, *WIDE, update("ADD", "c", size=8), DEAD], [*SMALL, *WIDE, update("ADD", "c", size=8)], status="UNSUPPORTED",
                       detail="G_ATOMICRMW_ADD: a use of the undefined high bits of the result"),
 }

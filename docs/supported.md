@@ -644,6 +644,8 @@ These limits also apply:
   0. If a function has a load or a store, a pointer in a different address space
   gives `UNSUPPORTED`. A pointer that an AMDGPU function only stores is an exception: it needs no
   memory model for its address space.
+  On AMDGPU, the function can read the pointer from VGPRs or from SGPRs. A live-in
+  has one defined value, so an overlap of two different views is `UNSUPPORTED`.
 - **Pointers as stored values.** An AMDGPU function can store an integral pointer or a vector
   of them if it comes from a VGPR, has no register bank and has no other use than `G_STORE`,
   `G_BITCAST` or `G_PTRTOINT`. The model stores the bits of the pointer and no provenance.
@@ -1456,6 +1458,8 @@ finds an input for which one thread shows the difference.
 
 Special cases:
 
+- **A block without a terminator.** If the last instruction is an atomic operation that
+  writes, the final memory is the observed result.
 - **Floating-point operations.** These are `FADD`, `FSUB`, `FMAX`, `FMIN`, `FMAXIMUM`,
   `FMINIMUM`, `FMAXIMUMNUM` and `FMINIMUMNUM`. LLVM permits more than one result, for
   example a different NaN. So the written value is not known, and both sides must have the

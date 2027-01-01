@@ -555,6 +555,9 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
       for (const auto &Arg : a)
         if (!Straight || !values.count(num(obj(Arg), "vreg")))
           return fail("operand of an atomic access");
+      // The function ends after this access, as after a last G_STORE.
+      if (SawStore && i + 1 == End && writes.empty())
+        ret = "memory";
       source.push_back(A{i, "access"});
       continue;
     }
@@ -1143,7 +1146,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
     // AArch64 can return registers after the last store. In that case
     // validate the full return sequence below.
     if (FinalStore && IsReturn &&
-        (!(AArch64 || Straight) || writes.empty())) {
+        (!(AArch64 || Straight) || writes.empty()) &&
+        !(Straight && end && a.size() > 1)) {
       if (!SawStore || !writes.empty() ||
           (end ? a.size() != 1 || obj(a[0]).getString("imm") != "0"
                : n.op != ReturnOp || !a.empty()))
@@ -1296,6 +1300,11 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
       bool PointerInput = AArch64 && StoreAddress && pointers.count(d) &&
                           n.op == "COPY" && x.get("phys") &&
                           StringRef(str(x, "phys")).starts_with("X");
+      // The entry contract gives each live-in tuple one defined value. An
+      // SGPR has the same value in each lane, and the claim of one lane
+      // holds for each value.
+      bool EntryPointer = gpu && n.op == "COPY" && x.get("phys") &&
+                          !registerUnits(str(x, "phys")).empty();
       bool ComputeAddress = StoreAddress && FullIndexPointers.count(d) &&
                             (n.op == "G_CONSTANT" || n.op == "G_PTR_ADD" ||
                              n.op == "G_INTTOPTR");
@@ -1306,13 +1315,14 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
                          pointers.at(*From) == pointers.at(d);
       if ((merge && pointers.count(d) && w != 64) ||
           (FinalStore && !Divided && pointers.count(d) && !pointers.at(d) &&
-           !merge && !ComputeAddress && !PointerInput && !PointerCopy) ||
+           !merge && !ComputeAddress && !PointerInput && !PointerCopy &&
+           !EntryPointer) ||
           end || (ScalarBooleans.count(d) && n.op != "G_ICMP"))
         return fail("memory operands");
       // An address in an SGPR is the same address for each lane.
       StringRef Entry = x.getString("phys").value_or("");
       if (!merge && !ComputeAddress && !PointerInput && !PointerCopy &&
-          pointers.count(d) &&
+          !EntryPointer && pointers.count(d) &&
           (n.op != "COPY" || !(Entry.starts_with("VGPR") ||
                                (gpu && Entry.starts_with("SGPR"))))) {
         bool Computes = n.op == "G_CONSTANT" || n.op == "G_PTR_ADD" ||
@@ -1337,7 +1347,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
              !PointerCopy &&
              !(ComputeAddress && n.op == "G_PTR_ADD" && k == 1)) ||
             (obj(a[k]).get("phys") && pointers.count(d) && !PointerInput &&
-             pairReg(str(obj(a[k]), "phys")) != (w == 64)))
+             32 * registerUnits(str(obj(a[k]), "phys")).size() != w))
           return fail("pointer use");
     }
     unsigned Count = Shapes.at(d).Count;
