@@ -287,6 +287,24 @@ bool isModularSum(const A &Nodes) {
     return arr(Node)[0] == "G_ADD";
   });
 }
+// Op.reduces covers poison as well as defined values. Keep the existing
+// modular sum proof for G_ADD. Lean checks the operands and their multiplicity.
+StringRef reassociationOp(const O &Dag) {
+  const auto &Nodes = array(Dag, "nodes"), &Outputs = array(Dag, "outputs");
+  if (Nodes.empty() || Outputs.size() != 1 ||
+      arr(Outputs.front())[0] == arr(Outputs.front())[1])
+    return {};
+  const auto &First = arr(Nodes.front());
+  auto Op = *First[0].getAsString();
+  if (!llvm::is_contained({"G_AND", "G_OR", "G_XOR", "G_MUL", "G_SMIN",
+                           "G_SMAX", "G_UMIN", "G_UMAX"},
+                          Op) ||
+      !llvm::all_of(Nodes, [&](const V &Node) {
+        return arr(Node)[0] == First[0] && arr(Node)[1] == First[1];
+      }))
+    return {};
+  return Op;
+}
 // Literal indices lower to closed comparisons and a poison sentinel.
 // Lean reduces the selectors without case splitting on the lane values.
 bool isConstantSelection(const A &Nodes) {
@@ -575,6 +593,27 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   for (unsigned K = 1; K < array(Dag, "outputs").size(); K++)
     S << " | rfl";
   const auto &Guard = array(Dag, "guard");
+  auto Used = referencedInputs(Dag);
+  // Keep Op.eval folded for ac_rfl. Other equalities, such as idempotence,
+  // still need the ordinary proof below.
+  StringRef Reduction;
+  if (!Coins && !FreezeInputs && Used.size() > 4)
+    Reduction = reassociationOp(Dag);
+  if (!Reduction.empty()) {
+    auto Name = Reduction.drop_front(2).lower();
+    auto Width = integer(arr(arr(array(Dag, "nodes").front())[1])[0]);
+    S << "\n  all_goals try\n"
+         "    simp only [Expr.eval]\n"
+         "    apply refineEq\n"
+         "    have laws := Op.reduces (w := "
+      << Width << ") ." << Name << " (by decide)\n"
+      << "    letI : Std.Commutative (Op.eval (w := " << Width << ") ." << Name
+      << ") := ⟨laws.1⟩\n"
+      << "    letI : Std.Associative (Op.eval (w := " << Width << ") ." << Name
+      << ") := ⟨laws.2⟩\n"
+         "    ac_rfl\n"
+         "    done\n";
+  }
   if (Repack && llvm::is_contained(array(Dag, "inputs"), V(128)))
     S << R"(
   all_goals try
@@ -775,7 +814,6 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   // an intermediate result. Preserve the source NaN conditions.
   if (ClassTest && !SignedMinMax)
     S << "  all_goals repeat apply dropCheck\n";
-  auto Used = referencedInputs(Dag);
   if (Used.size() > 4 && array(Dag, "outputs").size() == 1 &&
       isModularSum(array(Dag, "nodes"))) {
     S << "  all_goals apply refineEq\n"
@@ -809,10 +847,14 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
       S << "  all_goals try\n    conv => pattern e.read " << integer(Inputs[I])
         << " " << I << "\n    cases h" << I << " : e.read "
         << integer(Inputs[I]) << " " << I << "\n";
-      // For a strict source merge, close poison immediately. A target-only
-      // input may affect the result, so keep both branches in that case.
+      // A strict source merge or reduction propagates poison immediately.
+      // A target-only input may affect the result, so keep both branches.
       if (I >= FirstCoin)
         S << "    case poison => simp [h" << I << "] at hg\n";
+      else if (!Reduction.empty())
+        S << R"(    case poison =>
+      try simp only [Refines, band, bor, bxor, strict_left, strict_right]
+)";
       else if (Packed)
         S << R"(    case poison =>
       try simp [Refines, strict, resizeVal, bor, shift, band, extractBits]
@@ -1279,7 +1321,8 @@ static void emitFPSelect(raw_ostream &OS, const A &Pairs, const A *Witness) {
   OS << "\n";
 }
 
-std::string leanSource(const O &Binding, bool Refute, const A *Witness) {
+std::string leanSource(const O &Binding, bool Refute, const A *Witness,
+                       StringRef SavedClaim) {
   auto *Plan = Binding.getObject("slice");
   require(!Refute || !Plan, "local witnesses do not refute whole programs");
   if (Plan && Plan->getArray("segments"))
@@ -1355,8 +1398,14 @@ set_option linter.unusedSimpArgs false
              "  FloatingFold.frexpChoice (by decide) (by decide) x m p e\n";
       }
     if (auto Index = Binding.getInteger("registry")) {
-      s << "theorem verified : rewrite.Valid := (checkedRules[" << *Index
-        << "]'(by decide)).proof\n";
+      // Optional lookup avoids reducing the length of the whole catalog.
+      // Replay may select the old syntax. Both forms use the bound index and
+      // the caller compares the entire regenerated claim.
+      s << "theorem verified : rewrite.Valid := ";
+      if (SavedClaim.contains(" := (checkedRules["))
+        s << "(checkedRules[" << *Index << "]'(by decide)).proof\n";
+      else
+        s << "((checkedRules[" << *Index << "]?).get (by decide)).proof\n";
     } else if (auto Kind = Binding.getString("wordSym")) {
       require(*Kind == "eq-v1" || *Kind == "refine-v1" || *Kind == "guard-v1",
               "unexpected word proof");

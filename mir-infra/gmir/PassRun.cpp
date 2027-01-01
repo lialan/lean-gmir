@@ -406,9 +406,9 @@ struct PassRun : ProofRun {
                            (Total || CFG || binding.getObject("slice") ||
                             TrapSearch || Stated || Pointers)
                        ? programRefutation(binding, Cycles, Total, Stated)
-                   : CFG || Branch
-                       ? controlSource(binding)
-                       : leanSource(Assumed ? *Restricted : binding, Negative);
+                   : CFG || Branch ? controlSource(binding)
+                                   : leanSource(Assumed ? *Restricted : binding,
+                                                Negative, nullptr, expected);
       if (Total && !Claim.empty())
         Claim += totalClaim(binding, Negative, Cycles);
       if (Opaque && !Claim.empty())
@@ -1146,11 +1146,13 @@ struct PassRun : ProofRun {
           for (const auto *Key : {"profile", "entry", "exit", "insert"})
             row[Key] = field(b, Key);
         } else {
-          row["composition"] = b.getString("fixChoices") == "freeze"
-                                   ? "choice-freeze"
-                               : b.get("fixExtensions") ? "choice-extension"
-                               : b.get("fixChoices")    ? "choice-value"
-                                                        : "choice-lockstep";
+          auto Choices = b.getString("fixChoices");
+          row["composition"] =
+              Choices == "freeze" || Choices == "returned-freeze"
+                  ? "choice-freeze"
+              : b.get("fixExtensions") ? "choice-extension"
+              : b.get("fixChoices")    ? "choice-value"
+                                       : "choice-lockstep";
           row["coverage"] = "partial";
           row["gaps"] = A{O{{"name", "nondeterministic-value"}}};
         }
@@ -1415,13 +1417,14 @@ struct PassRun : ProofRun {
               }))
             continue;
         }
-        auto Path = o.tmp / "dump";
+        // The structural audit already checked this capture. Reuse its
+        // decoded snapshots instead of reading input.run again for each side.
+        std::string Dump;
+        raw_string_ostream OS(Dump);
+        printMIRDump(OS, r, Old);
+        require(Dump.size() <= MaxFileBytes, "file too large");
         const auto *Name = Old ? "old.mir" : "new.mir";
-        require(!execute({(o.bin / "mir-check").string(), "dump",
-                          (o.out / "input.run").string(), Old ? "old" : "new"},
-                         Path),
-                "cannot dump captured module");
-        Files.artifact(o, Name, readFile(Path.native()));
+        Files.artifact(o, Name, Dump);
         run[Old ? "base" : "head"] = O{{"dump", Name}};
       }
     }

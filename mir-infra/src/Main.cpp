@@ -136,28 +136,7 @@ static int run(int argc, char **argv) {
             "dump RUN old|new");
     StringRef which = argv[3];
     require(which == "old" || which == "new", "dump side");
-    if (!r.Modules.empty()) {
-      require(r.Modules.size() == 1 && r.pairs.empty(),
-              "ambiguous module dump");
-      const auto &Entry = r.Modules.front();
-      const auto &Snapshot = obj(which == "old" ? Entry.old : Entry.now);
-      outs() << str(Snapshot, "ir");
-      const auto &Functions = object(Snapshot, "functions");
-      for (const auto &Name : array(Snapshot, "order"))
-        outs() << str(object(Functions, *Name.getAsString()), "mir");
-      return 0;
-    }
-    std::string module, text;
-    std::set<std::string> names;
-    for (auto &p : r.pairs) {
-      auto &s = obj(which == "old" ? p.old : p.now);
-      require(names.insert(str(p.identity, "fn")).second, "multiple instances");
-      if (module.empty())
-        module = str(s, "module");
-      require(module == str(s, "module"), "multiple module versions");
-      text += str(s, "mir");
-    }
-    outs() << module << text;
+    printMIRDump(outs(), r, which == "old");
     return 0;
   }
   if (cmd == "graph" || cmd == "side") {

@@ -32,25 +32,50 @@ REFUSED = {**dict.fromkeys(("c15_operand_mixed", "c15_operand_mixed_back"), "imp
            **dict.fromkeys(("c15_undef_phi", "c15_undef_phi_back", "c15_undef_phi_value"), "implicit-def-copy: ")}
 
 
-def run_pairs(here, cases, **form):
+def run_pairs(here, cases, *, forward=True, **form):
     """`gmir diff` and strict replay of the pairs: the report rows and the replayed manifests. `form` is for `fx.module`."""
-    return run_texts(here, [fx.module({n: legal_mir.wide(c[side]) for n, c in cases.items()}, **form) for side in (0, 1)])
+    texts = [fx.module({n: legal_mir.wide(c[side]) for n, c in cases.items()}, **form) for side in (0, 1)]
+    return run_texts(here, texts, forward=forward)
 
 
-def run_texts(here, texts):
+def run_texts(here, texts, *, forward=True):
     """The same for the two texts of a module."""
     # Each process checks the library first, so few processes with several threads are the fastest.
     env = environment({"GMIR_COMPOSERS": "4", "LEAN_NUM_THREADS": "4"})
     here.mkdir()
     for which, text in zip(("before", "after"), texts, strict=True):
         (here / (which + ".mir")).write_text(text)
-    run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out", env=env)
+    flags = ["--forward"] if forward else []
+    run = gmir("diff", here / "before.mir", here / "after.mir", *flags, "--output", here / "out", env=env)
     native_report.completed(run)
     return native_report.functions(here / "out"), native_report.accepted(here / "out", replay(here / "out"))
 
 
 @fx.real_library_check
 class ExtractPlan(unittest.TestCase):
+    def test_returned_freeze(self):
+        add = "G_ADD #10, #17"
+        overflow = "nuw G_ADD #-1, #1"
+        shift = "G_SHL %x, #32"
+        # A frozen poison can choose any defined value, but cannot return poison.
+        cases = {
+            "fold": (add, "G_CONSTANT i32 27", PROVED, PROVED),
+            "choose_zero": (shift, "G_CONSTANT i32 0", PROVED, REFUTED),
+            "wrong_value": (add, "G_CONSTANT i32 28", REFUTED, REFUTED),
+            "overflow": (overflow, overflow, REFUTED, PROVED),
+            "overshift": (shift, shift, REFUTED, PROVED),
+        }
+        pairs = {name: (fx.block(f"%v = {old}\n%f = G_FREEZE %v\n%r = COPY %f(i32)", "%r", entry=1),
+                        fx.block(f"%v = {new}", "%v", entry=1))
+                 for name, (old, new, _, _) in cases.items()}
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, _ = run_pairs(Path(tmp) / "freeze", pairs, forward=False)
+            for name, (_, _, forward, reverse) in cases.items():
+                with self.subTest(name):
+                    row = rows[name]
+                    self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), (forward, reverse))
+                    self.assertEqual((row["scope"], row["reverse"]["scope"]), ("Function", "Function"))
+
     def test_masked_choices(self):
         # Two independent ANYEXTs supply the upper halves of the target lanes.
         name = "test_zext_trunc_v2s32_to_v2s16_to_v2s64"
@@ -94,6 +119,23 @@ class ExtractPlan(unittest.TestCase):
             for name, (_, _, expected) in cases.items():
                 with self.subTest(name=name):
                     self.assertEqual(rows[name]["status"], expected, rows[name]["function"])
+
+    def test_scalar_pick_suffix(self):
+        # The OR hides the changed low bit of the mask. The second pair
+        # changes only the prefix and can still use the common suffix.
+        cases = {
+            "mask": [fx.block(f"%u = G_IMPLICIT_DEF\n%a = G_AND %u, #{mask}\n%r = G_OR %a, #1", "%r")
+                     for mask in (254, 255)],
+            "prefix": [fx.block(f"%a = {op}\n%u = G_IMPLICIT_DEF\n%r = G_XOR %u, %a", "%r")
+                       for op in ("G_MUL %x, #2", "G_SHL %x, #1")],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            here = Path(tmp) / "picks"
+            rows, _ = run_pairs(here, cases)
+            for name in cases:
+                self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", PROVED), name)
+            self.assertEqual(native_report.binding(here / "out", rows["mask"])["fixChoices"], "paired")
+            self.assertIn("cuts", native_report.binding(here / "out", rows["prefix"]))
 
 
 @fx.real_library_check

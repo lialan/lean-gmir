@@ -461,7 +461,8 @@ std::string lowerFloatPart(const V &Side, O &Program,
 
 // \p Flow is true if the function has a form that bindFloatFlow can have.
 static V bindModel(const Pair &P, const O &Analysis, O &Location,
-                   StringRef Profile, bool ComposeRegions, bool &Flow) {
+                   StringRef Profile, bool ComposeRegions, bool &Flow,
+                   bool PairSites = false) {
   auto &a = obj(P.old), &b = obj(P.now);
   auto &f = object(a, "facts"), &h = object(b, "facts");
   const auto *Interface = f.getObject("interface");
@@ -860,6 +861,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     s.FixChoices = s.PairedChoices =
         TargetPick || (WaveExtensions && After && (Before != 1 || After != 1));
   }
+  bool CanPairSites = false;
   if (s.choice && !s.Wave) {
     auto IsSite = [](const auto &N) {
       return N.op == "G_ANYEXT" || N.op == "G_IMPLICIT_DEF";
@@ -885,32 +887,50 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
             s.WidePick =
                 integerShape(obj(Reg).getString("llt").value_or("")).Width;
     }
-    s.PairedChoices =
-        (Vector || Frexp || Moved || s.WidePick) && Before && After;
+    s.PairedChoices = (Vector || Frexp || Moved || s.WidePick || PairSites) &&
+                      Before && After;
     s.FixChoices = Before != After || s.PairedChoices;
-    auto HasFreeze = [](const Graph &G) {
-      return llvm::any_of(G.nodes,
-                          [](const Node &N) { return N.op == "G_FREEZE"; });
-    };
-    if (HasFreeze(old) || HasFreeze(now)) {
-      // Keep the common-tail cut for existing freezes. For insertion,
-      // quantify target coins and specialize source extensions only.
-      s.FixChoices = s.PairedChoices =
-          !HasFreeze(old) && llvm::none_of(old.nodes, [](const Node &N) {
-            return N.op == "G_IMPLICIT_DEF";
-          });
+    auto IsFreeze = [](const Node &N) { return N.op == "G_FREEZE"; };
+    unsigned OldFreezes = llvm::count_if(old.nodes, IsFreeze);
+    unsigned NewFreezes = llvm::count_if(now.nodes, IsFreeze);
+    bool NewFreeze = NewFreezes != 0;
+    bool Picks = Before && After && !OldFreezes && !NewFreeze;
+    bool Freezes =
+        OldFreezes && NewFreeze && !Before && !After && NewFreezes <= 32;
+    CanPairSites = !PairSites && !Vector && !AnyExt && (Picks || Freezes);
+    if (OldFreezes) {
+      // Use the deterministic target word for a single returned freeze.
+      // Keep the common-tail cut when both sides still have a freeze.
+      s.PairedChoices = false;
+      s.FixChoices = OldFreezes == 1 && !NewFreeze && !Before && !After &&
+                     !Vector && !Frexp;
+    } else if (NewFreeze) {
+      // For insertion, quantify target coins and specialize source extensions.
+      s.FixChoices = s.PairedChoices = llvm::none_of(
+          old.nodes, [](const Node &N) { return N.op == "G_IMPLICIT_DEF"; });
     }
     // A packed shuffle reads multiple lanes even when only one reaches
     // the result. Keep all target coins, including interleaved picks.
-    s.TrackFreezes = Vector && HasFreeze(now) && !Before &&
+    s.TrackFreezes = Vector && NewFreeze && !Before &&
                      llvm::any_of(old.nodes, [](const Node &N) {
                        return N.op == "G_SHUFFLE_VECTOR";
                      });
+    // Substituting the operand loses definedness when a binary operation
+    // reads the same frozen value twice. Give both uses one target coin.
+    if (s.FixChoices && !Vector && !Before && !After && NewFreeze &&
+        llvm::any_of(now.nodes, [&](const Node &N) {
+          return N.inputs.size() == 2 && N.inputs[0].def == N.inputs[1].def &&
+                 N.inputs[0].def < now.nodes.size() &&
+                 now.nodes[N.inputs[0].def].op == "G_FREEZE";
+        }))
+      s.TrackFreezes = true;
     // A strict boolean operation can read an unselected poison arm.
     // Keep the target freeze coin when planning the returned extension.
-    if (s.FixChoices && Before && HasFreeze(now) &&
+    if (s.FixChoices && Before && NewFreeze &&
         llvm::any_of(old.nodes,
                      [](const Node &N) { return N.op == "G_SELECT"; }))
+      s.TrackFreezes = true;
+    if (PairSites && Freezes)
       s.TrackFreezes = true;
     if (s.TrackFreezes)
       s.FixChoices = s.PairedChoices = true;
@@ -1283,6 +1303,11 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     }
     auto Binding = effectBinding(s.choice, Streams, inputs, s.inputs, s.origins,
                                  s.nodes, left, s.FixChoices);
+    // Prefer the common suffix when it exists. Otherwise, bind the full
+    // programs with arbitrary target choices and checked source witnesses.
+    if (!Binding.getAsObject() && CanPairSites && !s.FixChoices)
+      return bindModel(P, Analysis, Location, Profile, ComposeRegions, Flow,
+                       true);
     if (!Binding.getAsObject())
       return gap("unresolved effect");
     if (!Interface)
@@ -1467,6 +1492,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   if (array(Local, "outputs").size() > RuleOutputLimit)
     return budget("more than 64 different lane statements");
   if (!Sum && !Same && referencedInputs(obj(dag)).size() > 4 &&
+      reassociationOp(obj(dag)).empty() &&
       !(VectorProgram && isConstantSelection(array(obj(dag), "nodes")))) {
     // Each output is a separate refinement goal. Bound its dependencies
     // without dropping any entry, output or cross-lane use from the rule.
@@ -2094,7 +2120,8 @@ bool needsReverseBinding(const O &Binding) {
     return true;
   auto Choices = Binding.getString("fixChoices");
   return Binding.getString("fixExtensions") == "paired" ||
-         Choices == "paired" || Choices == "freeze";
+         Choices == "paired" || Choices == "freeze" ||
+         Choices == "returned-freeze";
 }
 
 void reverseEffects(O &Binding) {

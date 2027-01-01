@@ -829,8 +829,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
             SingleReadExtensions.insert(d);
         }
       }
-      // Only the intermediate target uses the unfrozen operand. The
-      // original stream retains the site for ChoicesSim.insertFreezes.
+      // Keep the operand in the DAG for insertion or a returned freeze.
+      // The independent program still contains the actual freeze site.
       if (FixChoices && !TrackFreezes && n.op == "G_FREEZE") {
         values.emplace(d, values.at(num(obj(a[1]), "vreg")));
         source.push_back(A{i, d, values.at(d)});

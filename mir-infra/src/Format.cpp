@@ -615,6 +615,30 @@ Run decode(StringRef file) {
   }
   return r;
 }
+void printMIRDump(raw_ostream &OS, const Run &Capture, bool Old) {
+  if (!Capture.Modules.empty()) {
+    require(Capture.Modules.size() == 1 && Capture.pairs.empty(),
+            "ambiguous module dump");
+    const auto &Entry = Capture.Modules.front();
+    const auto &Snapshot = obj(Old ? Entry.old : Entry.now);
+    OS << str(Snapshot, "ir");
+    const auto &Functions = object(Snapshot, "functions");
+    for (const auto &Name : array(Snapshot, "order"))
+      OS << str(object(Functions, *Name.getAsString()), "mir");
+    return;
+  }
+  std::string Module, Text;
+  std::set<std::string> Names;
+  for (const auto &P : Capture.pairs) {
+    const auto &Side = obj(Old ? P.old : P.now);
+    require(Names.insert(str(P.identity, "fn")).second, "multiple instances");
+    if (Module.empty())
+      Module = str(Side, "module");
+    require(Module == str(Side, "module"), "multiple module versions");
+    Text += str(Side, "mir");
+  }
+  OS << Module << Text;
+}
 Run supplied(StringRef left, StringRef right) {
   Run a = decode(left), b = decode(right), r;
   require(!a.imports.empty() && !b.imports.empty(), "missing imported sides");

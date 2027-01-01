@@ -162,7 +162,19 @@ def cases():
         name = f"reduce_{op.lower()}"
         good[name] = function(reduced(op), V4), function(chain(op), V4)
         bad[name] = function(reduced(op), V4), function(chain(other), V4)
+        # Compare an eight-lane reduction with a tree that pairs the two halves first.
+        source = (f"%v:_(<8 x i32>) = G_CONCAT_VECTORS %x({V4}), %y({V4})\n"
+                  f"%r:_(i32) = G_VECREDUCE_{op} %v")
+        target = f"%m:_({V4}) = G_{op} %y, %x\n%r:_(i32) = G_VECREDUCE_{op} %m"
+        good[f"reduce_eight_{op.lower()}"] = function(source, V4), function(target, V4)
     good["reduce_order"] = function(reduced("ADD"), V4), function(chain("ADD", "dbca"), V4)
+    # Dropping a half or counting one twice changes the XOR.
+    original = good["reduce_eight_xor"][0]
+    bad["missing_half"] = original, function(reduced("XOR"), V4)
+    repeated = f"%n:_({V4}) = G_XOR %y, %x\n%m:_({V4}) = G_XOR %n, %x\n%r:_(i32) = G_VECREDUCE_XOR %m"
+    bad["repeat_half"] = original, function(repeated, V4)
+    # Repeating a half in OR requires idempotence as well as reassociation.
+    good["repeat_half_or"] = good["reduce_eight_or"][0], function(repeated.replace("XOR", "OR"), V4)
     # A barrier is transparent, also for a constant that another opcode needs.
     good["barrier"] = function("%r:_(i32) = G_CONSTANT_FOLD_BARRIER %x"), function("%r:_(i32) = COPY %x")
     bad["barrier"] = good["barrier"][0], function("%r:_(i32) = COPY %y")

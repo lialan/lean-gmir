@@ -333,10 +333,11 @@ struct RewriteRun : ProofRun {
           InputsToReplay = &Projection;
         }
       }
-      auto Claim = leanSource(Binding, Negative, InputsToReplay);
+      auto SavedClaim = Replay ? str(obj(Saved), "claim") : std::string();
+      auto Claim = leanSource(Binding, Negative, InputsToReplay, SavedClaim);
       if (Replay && !Negative)
-        Claim = restoreProof(std::move(Claim), str(obj(Saved), "claim"));
-      if (Replay && str(obj(Saved), "claim") != Claim)
+        Claim = restoreProof(std::move(Claim), SavedClaim);
+      if (Replay && SavedClaim != Claim)
         continue;
       // The other claims have no search for a counterexample.
       bool Short = Step == Attempt::Proof && !Replay && !FPSelect && !Store &&
@@ -746,11 +747,12 @@ struct RewriteRun : ProofRun {
       // These claims contain the assignment. The first claim searches for it.
       bool Concrete = Negative && (FP || !Effects);
       A Inputs, Choices;
+      auto SavedClaim = Replay ? str(obj(Saved), "claim") : std::string();
       auto Source = [&](bool Assigned) {
         const A *Values = Assigned ? &Inputs : nullptr;
         return Effects ? effectSource(Binding, Negative, Values,
                                       Assigned && FP ? &Choices : nullptr)
-                       : leanSource(Binding, Negative, Values);
+                       : leanSource(Binding, Negative, Values, SavedClaim);
       };
       if (Replay && Concrete) {
         const auto &Witness = array(*Result, "witness");
@@ -772,11 +774,9 @@ struct RewriteRun : ProofRun {
       if (Short)
         Claim = deferLongStep(Claim);
       if (Replay)
-        Claim = Negative
-                    ? restoreModel(std::move(Claim), str(obj(Saved), "claim"))
-                    : restoreProof(std::move(Claim), str(obj(Saved), "claim"));
-      require(!Replay || str(obj(Saved), "claim") == Claim,
-              "rewrite claim mismatch");
+        Claim = Negative ? restoreModel(std::move(Claim), SavedClaim)
+                         : restoreProof(std::move(Claim), SavedClaim);
+      require(!Replay || SavedClaim == Claim, "rewrite claim mismatch");
       std::string Response, Search;
       auto Check = Replay
                        ? replayClaim(Claim, Response, false, opt.LeanSeconds)

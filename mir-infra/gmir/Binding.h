@@ -170,6 +170,7 @@ unsigned positiveNormal(unsigned Width, const V &Arg);
 bool validFPBound(StringRef Op, unsigned Width, const A &Args);
 bool hasPackedOutputs(const O &Dag);
 bool isModularSum(const A &Nodes);
+StringRef reassociationOp(const O &Dag);
 bool isConstantSelection(const A &Nodes);
 std::set<unsigned> referencedInputs(const O &Dag);
 StringRef fpPredicateName(unsigned Pred);
@@ -331,5 +332,5 @@ V bindSelected(const O &Old, const O &New, bool Cross, O &Location);
 std::string selectedSource(const O &Binding, bool Refute, const A *Inputs);
 std::string laneQuery(const A &Pairs);
 std::string leanSource(const O &Binding, bool Refute,
-                       const A *Witness = nullptr);
+                       const A *Witness = nullptr, StringRef SavedClaim = {});
 } // namespace mir

@@ -336,6 +336,23 @@ static SmallVector<ReturnedExtension> returnedExtensions(const O &Stream) {
   return Sites;
 }
 
+// Trace the sole observation through copies. An unrelated instruction may
+// separate the freeze from the return, but no arithmetic may change its value.
+static bool returnsFreeze(const O &Stream) {
+  if (Stream.get("observations"))
+    return false;
+  unsigned Location = num(Stream, "location");
+  for (const auto &Item : llvm::reverse(array(Stream, "insts"))) {
+    const auto &MI = arr(Item);
+    if (MI[2] != Location)
+      continue;
+    if (MI[3] != "COPY")
+      return MI[3] == "G_FREEZE";
+    Location = integer(arr(arr(MI[4])[0])[2]);
+  }
+  return false;
+}
+
 static void emitSourceFixes(raw_ostream &S, const O &Binding) {
   S << R"(def fixes := beforeSites.map fun i => match i with
   | .pick .. => Fix.lit 0
@@ -353,6 +370,7 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   const auto &Old = obj(array(Binding, "effects")[0]);
   const auto *Masks = Binding.getArray("freezeMasks");
   const auto *SourceFreezes = Binding.getArray("sourceFreezes");
+  bool ReturnedFreeze = Binding.getString("fixChoices") == "returned-freeze";
   bool Freeze = !Masks && Binding.getString("fixChoices") == "freeze";
   auto Sites =
       Freeze ? SmallVector<ReturnedExtension>() : returnedExtensions(Old);
@@ -414,6 +432,12 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
       LowBits.at(Site.Outer) = std::move(Witness);
     }
   }
+  // A strict AND with zero refines zero only if the witness is defined.
+  auto AddDefined = [&](unsigned W, const V &Witness) {
+    V Zero = A{"lit", W, std::string((W + 3) / 4, '0')};
+    auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{Witness, Zero});
+    Claims.push_back(A{Zero, std::move(Masked)});
+  };
   // planRule orders obligations by source instruction. A pick before
   // a returned extension must establish definedness before the low bits.
   unsigned Pick = 0, Frozen = 0;
@@ -421,23 +445,28 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   raw_string_ostream PlanText(ChoicePlan);
   for (const auto &Item : array(Old, "insts")) {
     const auto &MI = arr(Item);
-    if (SourceFreezes && MI[3] == "G_FREEZE") {
+    if (ReturnedFreeze && MI[3] == "G_FREEZE") {
+      // The old output is the unfrozen operand. Planned.freeze requires
+      // the target word to be defined and to refine that operand.
+      const auto &Output = arr(Outputs.front());
+      AddDefined(integer(MI[1]), Output[1]);
+      Claims.push_back(Outputs.front());
+      PlanText << "  | .freeze w d r => some (.freeze w d r "
+                  "(symExec after (fun _ j => .input j) w "
+               << num(Old, "location") << ") 0)\n";
+    } else if (SourceFreezes && MI[3] == "G_FREEZE") {
       // Planned.freeze needs both a defined witness and refinement of
       // the original operand under the matching target freeze track.
       const auto &Site = arr((*SourceFreezes)[Frozen++]);
       unsigned Index = integer(Site[0]), W = integer(MI[1]);
-      V Zero = A{"lit", W, std::string((W + 3) / 4, '0')};
-      V Witness = A{"in", Index, W};
-      auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{Witness, Zero});
-      Claims.push_back(A{Zero, std::move(Masked)});
+      AddDefined(W, A{"in", Index, W});
       Claims.push_back(A{Site[2], Site[2]});
       PlanText << "  | .freeze w " << MI[2] << " r => some (.freeze w " << MI[2]
                << " r (.input " << first + 512 + Index - Widths.size() << ") "
                << Site[1] << ")\n";
     } else if ((Picks || !Paired) && MI[3] == "G_IMPLICIT_DEF") {
       unsigned W = integer(MI[1]);
-      V Zero = A{"lit", W, std::string((W + 3) / 4, '0')};
-      V Witness = Zero;
+      V Witness = A{"lit", W, std::string((W + 3) / 4, '0')};
       if (Picks) {
         const auto &Witnesses = array(Binding, "pickWitnesses");
         require(Pick < Witnesses.size(), "missing source pick witness");
@@ -461,8 +490,7 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
         }
         PlanText << ")\n";
       }
-      auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{Witness, Zero});
-      Claims.push_back(A{Zero, std::move(Masked)});
+      AddDefined(W, Witness);
     } else if (!Sites.empty() && MI[3] == "G_ANYEXT") {
       auto *It = llvm::find_if(
           Sites, [&](const auto &Site) { return Site.Site == &MI; });
@@ -476,14 +504,15 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
       Claims.push_back(A{LowBits.at(&MI), Trunc});
     }
   }
-  // Only a planned extension takes the target word as its witness.
+  // A returned freeze or extension takes the target word as its witness.
   // Other outputs still owe the original source-to-target refinement.
   for (unsigned Slot = 0; Slot < Outputs.size(); ++Slot) {
     const auto &Pair = Outputs[Slot];
-    bool Extended = llvm::any_of(Sites, [&](const ReturnedExtension &Site) {
-      return Site.Slot == Slot;
-    });
-    Claims.push_back(A{arr(Pair)[Extended ? 1 : 0], arr(Pair)[1]});
+    bool Planned = ReturnedFreeze ||
+                   llvm::any_of(Sites, [&](const ReturnedExtension &Site) {
+                     return Site.Slot == Slot;
+                   });
+    Claims.push_back(A{arr(Pair)[Planned ? 1 : 0], arr(Pair)[1]});
   }
   auto Plan = Canonical{Nodes}.dag(Inputs, Claims);
   V Guard = nullptr;
@@ -592,15 +621,18 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
   const auto &Streams = array(Binding, "effects");
   const auto &Old = obj(Streams[0]);
   const auto &Before = array(Old, "insts");
-  bool SourceChoice = llvm::any_of(Before, [](const V &I) {
-    return arr(I)[3] == "G_ANYEXT" || arr(I)[3] == "G_IMPLICIT_DEF";
-  });
+  bool ReturnedFreeze = Binding.getString("fixChoices") == "returned-freeze";
+  bool Returned =
+      ReturnedFreeze || Binding.getString("fixExtensions") == "return";
+  bool SourceChoice =
+      ReturnedFreeze || llvm::any_of(Before, [](const V &I) {
+        return arr(I)[3] == "G_ANYEXT" || arr(I)[3] == "G_IMPLICIT_DEF";
+      });
   bool Picks = Binding.getString("fixChoices") == "paired";
   bool Freeze = Binding.getString("fixChoices") == "freeze";
   bool Paired = Binding.get("cuts") || Freeze || Picks ||
                 Binding.getString("fixExtensions") == "paired";
-  if (SourceChoice && Negative && !Paired &&
-      Binding.getString("fixExtensions") != "return")
+  if (SourceChoice && Negative && !Paired && !Returned)
     return false;
   emitObservations(S, Old);
   unsigned Kill = 0;
@@ -798,7 +830,7 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
 )";
     return true;
   }
-  if (Binding.getString("fixExtensions") == "return") {
+  if (Returned) {
     emitChoicePlan(S, Binding, Kill);
     return true;
   }
@@ -1970,11 +2002,18 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
         return arr(I)[3] == "G_IMPLICIT_DEF";
       });
     };
-    if (llvm::any_of(array(r, "insts"),
-                     [](const V &I) { return arr(I)[3] == "G_FREEZE"; })) {
+    auto HasFreeze = [](const O &P) {
+      return llvm::any_of(array(P, "insts"),
+                          [](const V &I) { return arr(I)[3] == "G_FREEZE"; });
+    };
+    if (HasFreeze(r)) {
       b["fixChoices"] = "freeze";
       if (hasAnyExt(l) && !returnedExtensions(l).empty())
         b["fixExtensions"] = "return";
+    } else if (HasFreeze(l)) {
+      if (!returnsFreeze(l))
+        return nullptr;
+      b["fixChoices"] = "returned-freeze";
     } else if ((HasPick(l) || hasAnyExt(l)) && (HasPick(r) || hasAnyExt(r))) {
       if (HasPick(l) && !hasAnyExt(r) &&
           (!hasAnyExt(l) || !returnedExtensions(l).empty()))
