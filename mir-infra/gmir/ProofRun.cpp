@@ -243,6 +243,10 @@ std::string undischarged(const O &Binding) {
   if (Binding.get("openRanges"))
     return "no proof, and no counterexample because equal ranges have two "
            "rules: G_MEMCPY_INLINE";
+  if (const auto *Sites = Binding.getArray("approximate"))
+    return "no proof, and no counterexample because the result of an "
+           "approximate operation is not known: " +
+           Sites->front().getAsString()->str();
   if (isLicensed(Binding))
     if (auto Reason = licenceReason(Binding); !Reason.empty())
       return Reason;

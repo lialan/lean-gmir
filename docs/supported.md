@@ -1178,6 +1178,7 @@ These opcodes have a full meaning. The three columns are the function path of
 | --- | --- | --- | --- | --- |
 | `G_AMDGPU_FFBH_U32`, `G_AMDGPU_FFBL_B32` | The number of leading or trailing zeros, and -1 for the input 0. The operand has 32 or 64 bits, and the result has 32 bits. | yes | yes | yes |
 | `G_AMDGPU_CVT_F32_UBYTE0` to `UBYTE3` | The selected byte of a 32-bit value as an unsigned number, converted to `f32`. The conversion is exact. | yes | yes | yes |
+| `G_AMDGPU_RCP_IFLAG` | An approximate reciprocal of an `f32` value, with an error of at most 1 ulp. It is exact if the rounded reciprocal is 1. | new side only | no | no |
 | `G_AMDGPU_SMIN3`, `G_AMDGPU_SMAX3`, `G_AMDGPU_UMIN3`, `G_AMDGPU_UMAX3` | The minimum or the maximum of three integers of 16 or 32 bits. | yes | yes | yes |
 | `G_AMDGPU_SMED3`, `G_AMDGPU_UMED3` | The median of three integers of 16 or 32 bits. | yes | yes | yes |
 | `G_AMDGPU_FMED3` | The median of three `f16` or `f32` values. | with limits | no | with limits |
@@ -1185,6 +1186,11 @@ These opcodes have a full meaning. The three columns are the function path of
 
 - The operands and the result are scalar. The one exception is `G_AMDGPU_CLAMP` on `<2 x f16>`.
 - An instruction flag on an integer opcode, a byte conversion or `G_AMDGPU_CLAMP` gives `UNSUPPORTED`.
+- **`G_AMDGPU_RCP_IFLAG`.** LLVM gives a limit of the error but not the result of the device. So a proof must hold for each
+  result in the limit, and two instructions with one operand can have different results. If the operand or its reciprocal
+  can be denormal, or if the operand is negative, zero or not finite, each result is possible. The report has the field
+  `approximate`. There is no counterexample, so a wrong lowering is `UNKNOWN`. The lowering of a 32-bit `G_UDIV` or
+  `G_UREM` is `UNKNOWN` too. With the opcode on the old side, or with an instruction flag, the function is `UNSUPPORTED`.
 - **`G_AMDGPU_FMED3`.** For `gfx1250`, a function can have any three operands, but no flag on the instruction.
   An exchange of the first two operands is `PROVED` if one of these two is a constant number. It is `REFUTED` if the three
   operands are inputs, also with a NaN constant in place of an input: three NaNs give the payload of the first operand. Other
@@ -1275,6 +1281,13 @@ In a function these limits apply:
 - A conversion from a floating-point value to an integer and a `bf16` operation also need preserved denormals. If not, the reason is
   `requires preserved denormals for floating-point operation`. This applies also if the result does not depend on the mode.
 - With `nneg` on `G_UITOFP`, a negative operand gives poison.
+
+On AMDGPU, a function with one of these conversions can also have the integer operations of a lowered conversion or
+division: `G_UMIN`, `G_MUL`, `G_UMULH`, `G_ASHR`, the funnel shifts, the rotates, `G_AMDGPU_FFBH_U32` and
+`G_AMDGPU_FFBL_B32`. They have the same meaning as in an integer function. `G_FLDEXP` is permitted if it has no flag and its
+first operand is the result of an integer conversion, because this value is not a NaN. The lowering of a conversion from
+`i64` gets a proof if the operand is a constant. For each other operand the result is `UNKNOWN`, or `REFUTED` if the
+lowering is wrong.
 
 A conversion in two steps can have no verdict. For example, `G_UITOFP` from `i32` to `f64` with a `G_FPTRUNC` to `f32` is
 `UNKNOWN` in place of one `G_UITOFP` to `f32`.

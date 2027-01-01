@@ -729,6 +729,10 @@ std::map<unsigned, unsigned> emitSites(raw_ostream &OS, StringRef Name,
       for (unsigned J = 0; J < 3; ++J)
         OS << " " << arr(Args[J < Args.size() ? J : 0])[2];
       Sites[Dst] = I;
+    } else if (isReciprocal(Op)) {
+      OS << ".base (.call \"" << Op << "\" 32 32 32 Reciprocal.run " << Dst
+         << " " << Arg[2] << ")";
+      Sites.erase(Dst);
     } else if (Op == "G_FSQRT") {
       OS << ".root ." << formatName(MI, Width) << " " << Dst << " " << Arg[2];
       Sites[Dst] = I;
@@ -1109,6 +1113,16 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
     }
   }
   std::string Facts;
+  auto HasScale = [](const A &Steps) {
+    return llvm::any_of(
+        Steps, [](const V &Step) { return arr(Step)[3] == "G_FLDEXP"; });
+  };
+  bool Scale = HasScale(Source) || HasScale(Target);
+  // The match in the term of G_FLDEXP has a premise for all 2^32 values of a
+  // word. `decide` stops at a conversion that it cannot unfold, and does not
+  // try each value.
+  if (Scale)
+    OS << "attribute [local irreducible] convert in\n";
   if (Defined) {
     OS << R"(theorem programVerified : beforeP.RefinesOn afterP (GMIR.EntryContract.Holds inputs) := by
   unfold beforeP afterP
@@ -1575,6 +1589,15 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
 )";
   OS << R"(    | exact refines_iff.mpr (.inl rfl)
 )";
+  if (Scale)
+    OS << R"(    | open scoped GMIR.FactFolds in decide +kernel
+    | refine closed_arith_site (f:=.double) ?_
+      decide +kernel
+)";
+  if (Binding.get("approximate"))
+    OS << R"(    | rw [Reciprocal.exact_site (by decide +kernel)]
+      decide +kernel
+)";
   // One of the first two operands is a number, so they can change places. A
   // result of 16 bits is observed in a wider register.
   for (StringRef Format : Medians)
@@ -1685,8 +1708,12 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   if (FromInt && ToInt && Widths.size() == 1)
     OS << "    | cases s " << array(Binding, "widths")[0]
        << " 1048576 <;> roundTrips\n";
-  OS << R"(    | try simp (disch := decide +kernel) only [h16, h32, h64, k16, k32, k64]
-      try simp (disch := decide +kernel) only [resizeVal, siteValue, castRun_value]
+  // The kernel unfolds each conversion.
+  StringRef Decide = Scale ? "decide" : "decide +kernel";
+  OS << "    | try simp (disch := " << Decide
+     << ") only [h16, h32, h64, k16, k32, k64]\n"
+     << "      try simp (disch := " << Decide
+     << R"() only [resizeVal, siteValue, castRun_value]
       exact Refines.refl _
 )";
 }

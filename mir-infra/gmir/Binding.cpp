@@ -422,6 +422,23 @@ static bool isFloatOperation(const O &Facts, const Node &N, bool ReadFP,
          isOpaqueFunction(N.op) || isOpaqueEvent(N.op) || convertedByte(N.op);
 }
 
+// The other operations of a lowered integer conversion or division. Each
+// integer operation has the same term as in a function without floating-point
+// operations.
+static bool isConversionStep(const Graph &G, const Node &N) {
+  if (N.op != "G_FLDEXP")
+    return N.op == "G_UMIN" || N.op == "G_MUL" || N.op == "G_UMULH" ||
+           N.op == "G_ASHR" || N.op == "G_FSHL" || N.op == "G_FSHR" ||
+           N.op == "G_ROTL" || N.op == "G_ROTR" || isScan(N.op) ||
+           isReciprocal(N.op);
+  // The term keeps the payload of a NaN, and LLVM permits other payloads. The
+  // result of an integer conversion is not a NaN.
+  return !num(G.mi(&N - G.nodes.data()), "flags") &&
+         llvm::any_of(N.inputs, [&](const Read &R) {
+           return R.operand == 1 && isIntToFP(G.nodes[R.def].op);
+         });
+}
+
 // The part has the form of a function with a virtual interface, so it gets the
 // checks and the lowering of such a function.
 std::string lowerFloatPart(const V &Side, O &Program,
@@ -822,10 +839,16 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   };
   bool Selection = gpu && str(f, "cpu") == "gfx1250" &&
                    (HasSelection(old) || HasSelection(now));
-  auto FPCode = [&Effects, Selection, AArch64](const Graph &G) {
+  auto HasConversion = [](const Graph &G) {
+    return llvm::any_of(G.nodes, [](const Node &N) { return isIntToFP(N.op); });
+  };
+  // No other model has a conversion, so this changes no answer of one.
+  bool Conversion = gpu && (HasConversion(old) || HasConversion(now));
+  auto FPCode = [&Effects, Selection, AArch64, Conversion](const Graph &G) {
     return llvm::all_of(G.nodes, [&](const Node &N) {
       return G.mi(&N - G.nodes.data()).get("opaque") ||
-             isFloatOperation(G.facts, N, Effects.ReadFP, Selection, AArch64);
+             isFloatOperation(G.facts, N, Effects.ReadFP, Selection, AArch64) ||
+             (Conversion && isConversionStep(G, N));
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -1041,6 +1064,10 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
               {"widths", std::move(s.inputs)},
               {"exit", left},
               {"effects", std::move(Programs)}};
+    if (auto Site = llvm::find_if(
+            now.nodes, [](const Node &N) { return isReciprocal(N.op); });
+        Site != now.nodes.end())
+      Binding["approximate"] = A{Site->op};
     if (Effects.ReadFP) {
       Binding["kind"] = "Memory";
       Binding["profile"] = "amdgpu-fp-volatile/v1";
@@ -2239,7 +2266,7 @@ std::string undefinedReason(StringRef Uses) {
 bool selectsSource(const O &Binding) {
   return Binding.getString("frexp") == "source-specialization" ||
          Binding.get("sourceNumberChoices") || Binding.get("freeOrder") ||
-         Binding.get("openRanges");
+         Binding.get("openRanges") || Binding.get("approximate");
 }
 
 bool needsReverseBinding(const O &Binding) {

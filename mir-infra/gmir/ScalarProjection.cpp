@@ -2108,9 +2108,16 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
       bool Bound = !Extreme && !Selection && isFPBound(n.op);
       bool Canon = n.op == "G_FCANONICALIZE";
       bool FMA = FPProgram && (n.op == "G_FMA" || n.op == "G_FMAD");
+      bool Reciprocal = FPProgram && isReciprocal(n.op);
+      // The device selects one result that LLVM does not give. So an old site
+      // does not permit each result of the model.
+      if (Reciprocal && old)
+        return fail("unsupported " + n.op + " on the old side");
+      if (Reciprocal && (num(mi, "flags") || Count != 1 || w != 32))
+        return fail("unsupported " + n.op + " shape or flags");
       bool UnaryFP =
           FPProgram && (n.op == "G_FSQRT" || n.op == "G_AMDGPU_CLAMP" ||
-                        !fpRounding(n.op).empty());
+                        !fpRounding(n.op).empty() || Reciprocal);
       bool Arithmetic = UnaryFP || Extreme || Selection ||
                         (FPProgram && !fpArithmetic(n.op).empty());
       if (Extreme && BFloatRegisters.count(d) &&

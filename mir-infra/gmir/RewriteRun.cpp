@@ -739,7 +739,7 @@ struct RewriteRun : ProofRun {
         Row["reason"] = std::move(Problem);
         return Row;
       }
-    Row["reason"] = Binding.get("freeOrder")
+    Row["reason"] = Binding.get("freeOrder") || Binding.get("approximate")
                         ? undischarged(Binding)
                         : "neither proof nor counterexample checked";
     if (isLicensed(Binding)) {

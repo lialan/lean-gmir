@@ -342,6 +342,13 @@ struct PassRun : ProofRun {
       row["reason"] = "unconstrained equal ranges of G_MEMCPY_INLINE";
       return "UNKNOWN";
     }
+    if (const auto *Sites = binding.getArray("approximate"); Sites && reverse) {
+      require(!recorded, "cannot replay an approximate operation of the old "
+                         "side");
+      row["reason"] = "unconstrained result of " +
+                      Sites->front().getAsString()->str() + " on the old side";
+      return "UNKNOWN";
+    }
     if (Specialized && reverse) {
       require(!recorded, "cannot replay a specialized target frexp");
       row["reason"] = "unconstrained target frexp results";
@@ -388,6 +395,9 @@ struct PassRun : ProofRun {
         return false;
       // The same is true for one selected order of a reduction.
       if (binding.get("freeOrder") || binding.get("openRanges"))
+        return false;
+      // The model has more results than the device.
+      if (binding.get("approximate"))
         return false;
       const auto *Atomics = binding.getObject("atomics");
       return !Atomics || !Atomics->get("open");
@@ -1342,8 +1352,9 @@ struct PassRun : ProofRun {
         }
       } else
         row["reason"] = str(obj(binding), "reason");
-      for (const auto *Key : {"ldsSize", "workitemX", "frexp", "opaque",
-                              "freeOrder", "openRanges", "copies", "atomics"})
+      for (const auto *Key :
+           {"ldsSize", "workitemX", "frexp", "opaque", "freeOrder",
+            "openRanges", "copies", "atomics", "approximate"})
         if (const auto *Context = obj(binding).get(Key))
           row[Key] = *Context;
       // The names of the operations are not in the expression graph.

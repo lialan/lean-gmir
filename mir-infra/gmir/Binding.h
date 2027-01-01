@@ -157,6 +157,8 @@ inline StringRef extremeOfThree(StringRef Op) {
 inline bool isIntegerMedian(StringRef Op) {
   return Op == "G_AMDGPU_SMED3" || Op == "G_AMDGPU_UMED3";
 }
+// An approximate operation. GMIR/FPReciprocal.lean has the permitted results.
+inline bool isReciprocal(StringRef Op) { return Op == "G_AMDGPU_RCP_IFLAG"; }
 // The byte that G_AMDGPU_CVT_F32_UBYTE0 to UBYTE3 converts to binary32.
 inline std::optional<unsigned> convertedByte(StringRef Op) {
   unsigned Byte;
