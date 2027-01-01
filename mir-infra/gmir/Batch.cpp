@@ -198,6 +198,7 @@ struct Session {
       // The output of this command has its own checks, and the report has the
       // checks of the reports that it contains.
       State.LibraryRuns += Check.State.LibraryRuns;
+      State.Targets.merge(Check.State.Targets);
       addStored(State.StoredChecks, Check.State.StoredChecks);
       Checks += num(obj(Report), "libraryChecks");
       if (const auto *Recorded = obj(Report).getObject("storedChecks"))

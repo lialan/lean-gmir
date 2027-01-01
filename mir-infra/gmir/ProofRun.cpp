@@ -780,10 +780,7 @@ int CommandChecks::finish(const Options &Base, const V &Result,
   if (audited)
     require(identity == model(Base), "model changed during proof");
   if (Base.replay) {
-    O Answer{{"status", "ACCEPTED"},
-             {"summary", field(obj(Result), "summary")}};
-    addChecks(Answer);
-    outs() << V(std::move(Answer)) << "\n";
+    printReplay(Base, obj(Result));
     return 0;
   }
   outs() << Result << "\n";

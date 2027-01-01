@@ -1031,6 +1031,14 @@ struct PassRun : ProofRun {
         InterfaceLines = std::move(*Lines);
       InterfaceSpec.erase("lines");
     }
+    // An interface has no target.
+    if (o.replay && InterfaceSpec.empty())
+      for (const auto &Pair : r.pairs)
+        for (const V *Side : {&Pair.old, &Pair.now}) {
+          const auto &Target = object(obj(*Side), "facts");
+          State.Targets[o.out.native()].emplace(str(Target, "triple"),
+                                                str(Target, "cpu"));
+        }
     // Workers inherit the completed library audit and the local theorems
     // available at dispatch. Collect diagnostics and evidence in input order.
     // The functions of an interface with facts share one premise check and the
