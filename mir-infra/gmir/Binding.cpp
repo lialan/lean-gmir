@@ -4454,6 +4454,16 @@ static V bindFlags(const Pair &P, const O &Analysis, O &Location,
   auto Binding = bindSteps(P, Analysis, Location, Profile, ComposeRegions);
   if (str(obj(Binding), "kind") != "UNSUPPORTED")
     return Binding;
+  // The pair of the next call has no loaded pointer that is only a value.
+  if (auto Values = selectPointerValues(P, Analysis)) {
+    if (!Values->Unsupported.empty())
+      return O{{"kind", "UNSUPPORTED"}, {"reason", Values->Unsupported}};
+    Location = {};
+    Binding = bindFlags(Values->Pairing, Values->Analysis, Location, Profile,
+                        ComposeRegions);
+    restoreLocation(Binding, Location, *Values, P);
+    return Binding;
+  }
   O Place;
   if (auto Divided = selectDivided(P, Analysis)) {
     auto Checked = bindExpanded(Divided->Pairing, Divided->Analysis, Place,
