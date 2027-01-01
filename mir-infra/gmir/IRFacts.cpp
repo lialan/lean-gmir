@@ -2906,10 +2906,13 @@ void IRFacts::statePointers(O &Binding) const {
   if (const auto *List = Binding.getArray("widths"))
     for (const auto &Width : *List)
       Widths.insert(integer(Width));
-  else if (Binding.get("blocks") || Binding.get("dag"))
+  else if (const auto *Dag = Binding.getObject("dag");
+           Binding.get("blocks") || (Dag && Dag->getArray("inputs")))
     for (auto [Width, Index] : entryRegisters(Binding))
       Widths.insert(Width);
   else
+    // A store interleave and a register transfer have no list of inputs, and
+    // their claims have no place for the premise.
     return;
   // GMIR.PointerUnits.reads. The kernel also checks it.
   bool Words = PointerUnits == "words";
