@@ -1421,9 +1421,9 @@ accesses](#indexed-loads-and-stores) also apply.
 
 ### Atomic accesses
 
-`G_ATOMIC_CMPXCHG`, `G_ATOMIC_CMPXCHG_WITH_SUCCESS`, the `G_ATOMICRMW_*` opcodes, and
-`G_LOAD` and `G_STORE` with an atomic ordering have a sequential model for
-[real LLVM MIR](#input-form-2-real-llvm-mir).
+`G_ATOMIC_CMPXCHG`, `G_ATOMIC_CMPXCHG_WITH_SUCCESS`, `G_AMDGPU_ATOMIC_CMPXCHG`, the
+`G_ATOMICRMW_*` opcodes, and `G_LOAD` and `G_STORE` with an atomic ordering have a
+sequential model for [real LLVM MIR](#input-form-2-real-llvm-mir).
 
 **The model has one thread.** An atomic operation is a load, an operation and a
 store. No other thread writes between them, or between two accesses of the
@@ -1458,6 +1458,8 @@ finds an input for which one thread shows the difference.
 
 Special cases:
 
+- **`G_AMDGPU_ATOMIC_CMPXCHG`.** It is `G_ATOMIC_CMPXCHG` with one vector operand: the
+  new value is in lane 0, and the compared value is in lane 1.
 - **A block without a terminator.** If the last instruction is an atomic operation that
   writes, the final memory is the observed result.
 - **Floating-point operations.** These are `FADD`, `FSUB`, `FMAX`, `FMIN`, `FMAXIMUM`,

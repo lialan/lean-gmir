@@ -2049,7 +2049,7 @@ static std::optional<unsigned> addressOperand(StringRef Name, unsigned Access) {
     return 0;
   if (Name == "G_LOAD" || Name == "G_SEXTLOAD" || Name == "G_ZEXTLOAD" ||
       Name == "G_STORE" || Name == "G_ATOMIC_CMPXCHG" || Name == "G_VAARG" ||
-      Name.starts_with("G_ATOMICRMW_"))
+      Name == "G_AMDGPU_ATOMIC_CMPXCHG" || Name.starts_with("G_ATOMICRMW_"))
     return 1;
   if (Name == "G_ATOMIC_CMPXCHG_WITH_SUCCESS" || Name == "G_INDEXED_LOAD" ||
       Name == "G_INDEXED_SEXTLOAD" || Name == "G_INDEXED_ZEXTLOAD" ||
