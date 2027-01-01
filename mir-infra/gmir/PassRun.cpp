@@ -1328,11 +1328,13 @@ struct PassRun : ProofRun {
             for (const auto *Key : {"dag", "reverseDag"})
               if (auto *Dag = reverse.getObject(Key))
                 (*Dag)["guard"] = field(dag, "guard");
-          // Copy each key that limits a claim or its assumptions.
+          // Copy each key that limits a claim or its assumptions. isLaunch()
+          // finds the numbers of the workitem by the names in "entry".
           for (const auto *Key :
                {"wave", "ldsSize", "workitemX", "frexp", "sourceNumberChoices",
-                "opaque", "launch", "freeOrder", "openRanges", "copies",
-                "atomics", "interface", "inputs", "undeclaredBits", "ranged"})
+                "opaque", "launch", "entry", "freeOrder", "openRanges",
+                "copies", "atomics", "interface", "inputs", "undeclaredBits",
+                "ranged"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");

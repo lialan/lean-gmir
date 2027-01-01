@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 gm = ".lake/build/bin/gmir"
-evidence = Path("amdgpu-intrinsic-evidence")
+evidence, reverse = Path("amdgpu-intrinsic-evidence"), Path("amdgpu-intrinsic-reverse-evidence")
 PROVED, REFUTED = "PROVED", "REFUTED"
 SINGLE = ["%x:_(f32) = COPY $vgpr0", "%y:_(f32) = COPY $vgpr1", "%z:_(f32) = COPY $vgpr2"]
 DOUBLE = ["%x:_(f64) = COPY $vgpr0_vgpr1", "%y:_(f64) = COPY $vgpr2_vgpr3", "%z:_(f64) = COPY $vgpr4_vgpr5"]
@@ -294,6 +294,23 @@ def scaled():
         yield f"fmas_scaled_{ty}", [*entry, f"%r:_({ty}) = G_FMA %x, %y, %z"], [*entry, *fmas("true", ty)], ty, False
 
 
+def both():
+    """Pairs that the tool compares in both directions: the answer of new against old, and the answer of old against new. A
+    counterexample of each direction has a number that a launch can give."""
+    call = "%i:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.{})"
+    # The mask keeps 9 bits of a number that has 10. The name free_* gives each number its own register.
+    for key, dim in (("free_mask", "x"), ("both_mask", "y"), ("both_mask", "z")):
+        low = [call.format(dim), constant("m", 511, "i32"), "%r:_(i32) = G_AND %i, %m"]
+        yield f"{key}_{dim}", [call.format(dim), "%r:_(i32) = COPY %i"], low, REFUTED, REFUTED, "i32"
+    yield ("both_assert", [call.format("y"), "%r:_(i32) = G_ASSERT_ZEXT %i, 9"], [call.format("y"), "%r:_(i32) = COPY %i"], PROVED,
+           REFUTED, "i32")
+    # The two sides differ only in the bits 30 and 31 of the register, and no launch sets them.
+    top = ["%w:_(i32) = COPY $vgpr31", constant("k", 20, "i32"), "%r:_(i32) = G_LSHR %w, %k"]
+    yield "both_top", [call.format("z"), "%r:_(i32) = COPY %i"], top, "UNKNOWN", "UNKNOWN", "i32"
+    yield "both_sum", ["%w:_(i32) = COPY $vgpr31", "%r:_(i32) = G_ADD %w, %w"], [
+        "%w:_(i32) = COPY $vgpr31", constant("k", 1, "i32"), "%r:_(i32) = G_SHL %w, %k"], PROVED, PROVED, "i32"
+
+
 def weak():
     return [*launches(), *scaled()]
 
@@ -353,6 +370,8 @@ def files():
         rows += [(key, cpu, lines if side else [*SINGLE, number("r", "0.0")], "f32") for key, cpu, lines, _ in stepless]
         rows += [(key, "gfx1250", row[side], row[2]) for key, *row in weak()]
         Path(name).write_text(module(rows))
+    for side, name in enumerate(("both-before.mir", "both-after.mir")):
+        Path(name).write_text(module([(key, "gfx1250", row[side], row[4]) for key, *row in both()]))
     return known, stepless
 
 
@@ -378,5 +397,17 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     # The scaled sum is the one operation of the library that no generic opcode has.
     claim = (evidence / rows["fmas_condition_f32"]["claim"]).read_text()
     assert ".divFmas" in claim
+    rows = run("diff", "both-before.mir", "both-after.mir", "--strict-ci", "--output", reverse, code=4)["runs"][0]["functions"]
+    assert rows.keys() == {name for name, *_ in both()}
+    for name, _, _, *want, _ in both():
+        answers = [(rows[name]["forwardStatus"], rows[name].get("witness")),
+                   (rows[name]["reverse"]["status"], rows[name]["reverse"].get("witness"))]
+        assert [status for status, _ in answers] == want, (name, answers)
+        for status, witness in answers:
+            assert bool(witness) == (status == REFUTED), (name, answers)
+            # Each number is at most 1023, and the other bits of its register are 0.
+            words = 1 << 10 if name.startswith("free") else 1 << 30
+            assert status != REFUTED or all(word < words for word in witness[0]), (name, answers)
 elif __name__ == "__main__":
-    assert run("replay", "--strict", "--evidence", evidence, code=0)["status"] == "ACCEPTED"
+    for path in (evidence, reverse):
+        assert run("replay", "--strict", "--evidence", path, code=0)["status"] == "ACCEPTED"
