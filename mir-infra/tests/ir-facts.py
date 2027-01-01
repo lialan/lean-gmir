@@ -1217,8 +1217,8 @@ def check(report):
         if fact:
             assert fact in row["reason"], (name, row["reason"])
         # The report names the premise of a counterexample about the pointers.
-        stated = status == R and name.startswith(("premise_", "null_low"))
-        offsets = {"premise_offset": ["8"], "premise_negative": [str(2**64 - 8)]}.get(name, [])
+        stated = status == R and name.startswith(("premise_", "null_low")) or name == "size_flat"
+        offsets = {"premise_offset": ["8"], "premise_negative": [str(2**64 - 8)], "size_flat": ["1", "2", "3"]}.get(name, [])
         assert row.get("inputPremises") == ({"notNull": {"units": "words", "offsets": offsets}} if stated else None), (name, row)
 
 
