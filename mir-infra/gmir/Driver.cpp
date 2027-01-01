@@ -929,6 +929,21 @@ struct Session {
       Reason += (" " + *Name.getAsString()).str();
     return Reason;
   }
+  // The object that the counterexample states: its first address and the
+  // address after its end.
+  static O witnessObject(const O &Binding, StringRef Response) {
+    auto Bounds =
+        json::parse(Response.split("OBJECT ").second.split('\n').first);
+    require(bool(Bounds) && arr(*Bounds).size() == 2, "object of the witness");
+    unsigned Root = num(object(Binding, "object"), "root");
+    const auto &Entries = array(Binding, "entry");
+    auto Entry = llvm::find_if(
+        Entries, [&](const V &E) { return integer(arr(E)[1]) == Root; });
+    require(Entry != Entries.end(), "object without a pointer");
+    return O{{"pointer", arr(*Entry)[0]},
+             {"start", arr(*Bounds)[0]},
+             {"end", arr(*Bounds)[1]}};
+  }
   static bool isOpenReason(StringRef Reason, StringRef Otherwise,
                            const O &Binding) {
     return Reason == Otherwise ||
@@ -967,6 +982,11 @@ struct Session {
       return "no proof, and no counterexample in which the new side can read "
              "the aligned block of a load: AMDGPU can read more bytes than the "
              "old side reads";
+    if (const auto *Object = Binding.getObject("object"))
+      if (!arr(array(*Object, "inbounds")[1]).empty())
+        return "no proof that the old side always accesses the bytes up to the "
+               "address of a new G_PTR_ADD with inbounds, and no "
+               "counterexample in which each flag of the new side holds";
     if (!hiddenSpaces(Binding).empty())
       return "no proof, and no counterexample because the final private memory "
              "of a kernel or a shader is not an observation";
@@ -1364,6 +1384,14 @@ struct Session {
         auto w = json::parse(value);
         require(bool(w) && arr(*w).size() == 2, "witness feedback");
         row["witness"] = std::move(*w);
+        if (binding.get("object")) {
+          auto *Premises = row.getObject("inputPremises");
+          if (!Premises) {
+            row["inputPremises"] = O{};
+            Premises = row.getObject("inputPremises");
+          }
+          (*Premises)["objects"] = A{witnessObject(binding, response)};
+        }
         addSearch(row, Claim, Search,
                   recorded ? &savedEntry(binding, reverse, local) : nullptr);
         // The choices of the new side let replay skip the query.

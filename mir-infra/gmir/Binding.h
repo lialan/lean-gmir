@@ -209,6 +209,9 @@ const A *opaquePrograms(const O &Binding);
 // The pair after the replacement of each instruction that LLVM defines by
 // other ones. `FreeOrder` lists the reductions of the old side for which one
 // permitted order was selected. `Origin` has the original instructions.
+// The registers of a claim with the inputs of the function, and the two
+// registers with the bounds of an object.
+inline constexpr unsigned EntryBase = 1 << 20, ObjectBase = 1 << 21;
 struct ExpandedPair {
   Pair Pairing;
   O Analysis, Location;
@@ -223,6 +226,13 @@ struct ExpandedPair {
   std::optional<O> Atomics;
   A AccessNames[2];
   std::string Unproved;
+  // The divided form with `inbounds`, for each side: the instruction that
+  // defines the pointer, the sums with `inbounds`, and the sums with a flag.
+  struct ObjectRows {
+    unsigned Root;
+    std::vector<unsigned> InBounds, Kept;
+  };
+  std::optional<std::array<ObjectRows, 2>> Object;
 };
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis);
 // The object condition of `inbounds`, as an operation without a known meaning.
@@ -235,7 +245,9 @@ std::optional<ExpandedPair> expandPointerFlags(const Pair &P,
 // The pair with the form that keeps each access at its place, if one side has
 // one load or store, and the other side has smaller accesses of the same kind
 // at one pointer plus constants. This only selects the claim: dividedOK in
-// GMIR/MemorySplit.lean checks the bytes, the alignment and the values.
+// GMIR/MemorySplit.lean checks the bytes, the alignment and the values. With
+// `inbounds` on a sum, the claim has the object of the pointer, see
+// GMIR/MemoryObjects.lean.
 std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis);
 // The number of an instruction and the reason, if a value that depends on a
 // register without a value has more than one use, and splitUndefined does not

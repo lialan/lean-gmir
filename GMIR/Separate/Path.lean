@@ -1,5 +1,6 @@
 import GMIR.Separate.Site
 import GMIR.MemoryRefute
+import GMIR.MemoryObjects
 
 /-!
 Symbolic executions of one block with choices and memory, and the test that no
@@ -7,7 +8,7 @@ execution of the old side allows the execution of the new side.
 -/
 
 namespace GMIR.Separate
-open Bit
+open GMIR.Separate.Bit
 
 abbrev File := Std.HashMap (Nat × Nat) Val
 def File.read (r : File) : Reader := fun w i => return r.getD (w, i) (.poison w)
@@ -134,6 +135,48 @@ def grantsBlocks (old new : Path) : S Lit := do
             if same != ff then
               let reads ← permitted f (← entryCell f.place.store (b.1, b.2 + i))
               all ← andL all (← orL (-(← same.must)) (← reads.must))
+  return all
+
+/-- The object of `MemoryProgram.objectState`. -/
+structure ObjectPremise where
+  object : ObjectOf
+  kept : List Nat
+  blocks : Bool
+
+/-- The checks of the accesses write to the registers of the sums. So each sum of `kept` also goes to a register that no other
+    instruction uses. -/
+def ObjectPremise.copies : Nat := 2 ^ 24
+
+def ObjectPremise.keep (P : ObjectPremise) (code : List MemoryInst) : List MemoryInst :=
+  code.flatMap fun i => match i with
+    | .pure (.det d) => if d.w == P.object.w && P.kept.contains d.dst && !d.isGuard then
+        [i, .pure (.det ⟨d.w, copies + d.dst, .input d.dst⟩)] else [i]
+    | _ => [i]
+
+/-- The kernel looks at each byte of the object, so the query asks for a small one. -/
+def objectLimit : Nat := 1024
+
+/-- `ObjectOf.Legal` and `MemoryProgram.objectState` for the executions. `places` has the places of all accesses. -/
+def objectState (P : ObjectPremise) (places : List Place) (file : File) (old new : Array Path) : S Lit := do
+  let o := P.object
+  let lo := (← file.read o.w o.lo).x
+  let hi := (← file.read o.w o.hi).x
+  let mut all ← allL #[← (← anyB lo).must, ← (← less hi lo).not.must, ← (← below (← sub hi lo) objectLimit).must]
+  for p in new do
+    for r in P.kept do all ← andL all (← orL (-p.cond) (← (← p.regs.read o.w (ObjectPremise.copies + r)).ok.must))
+  let lo := resize lo addressBits
+  let hi := resize hi addressBits
+  if P.blocks then
+    for p in old do
+      for (a, e) in p.loads do
+        let last ← plus (← get).words[a.1]! (a.2 + e.block : Nat)
+        all ← andL all (← orL (-p.cond) (← (← less hi last).not.must))
+  for c in (← get).cells do
+    let a ← plus (← get).words[c.addr.1]! c.addr.2
+    let mine ← andL (← (← less a lo).not.must) (← (← less a hi).must)
+    for p in places do
+      let reads ← permitted { kind := .load, place := p, aw := 0, addr := 0, size := 0, align := 1, w := 0, reg := 0 } c
+      all ← andL all (← orL (-mine) (← reads.must))
   return all
 
 /-! ## The precision of the kernel test

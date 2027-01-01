@@ -1,7 +1,7 @@
 """Check one memory access against its parts.
 
 The legalizer divides an access into smaller accesses at the same pointer plus constants. GMIR/MemorySplit.lean checks each byte,
-each alignment and each value. The reverse direction of each pair is a merge of adjacent accesses."""
+each alignment and each value. GMIR/MemoryObjects.lean has the object of the pointer, for the flag inbounds. The reverse direction of each pair is a merge of adjacent accesses."""
 import json
 from pathlib import Path
 import subprocess
@@ -107,6 +107,55 @@ STORES = {
     "store_block": ([store("x", "s24", align=4)], [*high(), *at(2), DOWN, UP], R, None),
     "store_volatile": ([store("x", "s32", volatile="volatile ")], [*high(), *at(2), DOWN, UP], S, None),
 }
+IN = "nuw inbounds "
+# The flag inbounds (GMIR/MemoryObjects.lean). An old access of n bytes at %p shows that %p + k is in the object for 0 <= k <= n. A
+# counterexample states the object, and each flag of its new side holds.
+OBJECTS = {
+    "in_halves": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),
+    # The address after the last byte is in the object too.
+    "in_end": (WHOLE, [LOW, *at(4, "t", "inbounds "), *at(-2, flags="inbounds ", base="%t"), HIGH, *join()], P, P),
+    # The old parts touch each other, so they show one range.
+    "in_adjacent": ([LOW, *at(2), HIGH, *join()],
+                    [*at(4, "t", "inbounds "), *at(-4, "u", "inbounds ", "%t"), load("r", "s32", base="%u", align=4)], P, P),
+    "in_old": ([*at(4, "t", IN), load("r", "s32", base="%t")],
+               [*at(4, "t"), load("a", "s16", base="%t", **SHORT), *at(6), load("b", "s16", base="%q", **SHORT), *join()], P, None),
+    # No old access shows that %p itself is in the object.
+    "in_base": ([*at(4, "t"), load("r", "s32", base="%t")],
+                [*at(4, "t", "inbounds "), load("a", "s16", base="%t", **SHORT), *at(6), load("b", "s16", base="%q", **SHORT), *join()],
+                N, None),
+    "in_lost": (WHOLE, [LOW, *at(2, flags=IN), load("b", "s8", base="%q", **SHORT), *join()], R, R),
+    "in_exchanged": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join("%a", "%b")], R, R),
+    "in_offset": (WHOLE, [LOW, *at(1, flags=IN), load("b", "s16", base="%q", **SHORT), *join()], R, R),
+    "in_aligned": ([load("r", "s32", align=2)], [LOW, *at(2, flags=IN), HIGH, *join()], R, P),
+    # The address is in the object, and the access ends one byte after it.
+    "in_outside": ([load("r", "s32")], [load("a", "s16", **SHORT), *at(2, flags=IN), load("w", "s24", base="%q", **SHORT),
+                                        constant("l", 0xffff), "%b:_(s32) = G_AND %w, %l", *join()], R, N),
+    # Only the flag is wrong: the address is before the object or after its end, or the sum wraps.
+    "in_past": (WHOLE, [LOW, *at(5, "t", "inbounds "), *at(-3, base="%t"), HIGH, *join()], N, P),
+    "in_before": (WHOLE, [LOW, *at(-1, "t", "inbounds "), *at(3, base="%t"), HIGH, *join()], N, P),
+    "in_wraps": (WHOLE, [LOW, *at(4, "t", "inbounds "), *at(-2, flags=IN, base="%t"), HIGH, *join()], N, P),
+    # The object of a counterexample contains the aligned block of the old load.
+    "in_block": (SHORTER, [LOW, *at(2, flags=IN), HIGH, *join()[:2], *MASKED], N, P),
+    "in_extended": (SMALL, [load("a", "s16", **SHORT), *at(2, flags=IN), load("b", "s8", base="%q"), *join()], P, None),
+    # A sum without a use has no effect.
+    "in_unused": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join(), *at(9, "t", "inbounds ")], P, P),
+    # The claim has one object, for the pointer of the accesses.
+    "in_other": (WHOLE, ["%g:_(p1) = COPY $vgpr8_vgpr9", LOW, *at(2, flags=IN, base="%g"), HIGH, *join()], S, None),
+    # An object can start at 0 in an address space other than 0. The proof is for each object.
+    "in_space_3": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),
+    "in_space_5": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),
+    "in_space_3_wrong": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join("%a", "%b")], R, R),
+}
+OBJECT_STORES = {
+    "in_store_halves": (WORD, [*high(), *at(2, flags=IN), DOWN, UP], P, P),
+    "in_store_lost": (WORD, [*high(), *at(2, flags=IN), DOWN, store("h", "s8", base="%q")], R, R),
+    "in_store_exchanged": (WORD, [*high(), *at(2, flags=IN), store("h", "s16", align=4), store("x", "s16", base="%q")], R, R),
+    "in_store_offset": (WORD, [*high(), *at(1, flags=IN), DOWN, store("h", "s16", base="%q")], R, R),
+    "in_store_outside": (WORD, [*high(), *at(3, flags=IN), DOWN, store("h", "s16", base="%q")], R, R),
+    "in_store_past": (WORD, [*high(), DOWN, *at(5, "t", "inbounds "), *at(-3, base="%t"), UP], N, P),
+}
+LOADS |= OBJECTS
+STORES |= OBJECT_STORES
 VECTORS = {
     "vector": (VECTOR, [*PARTS, f"%r:_({V4}) = G_CONCAT_VECTORS %a, %b"], P, P),
     "vector_exchanged": (VECTOR, [*PARTS, f"%r:_({V4}) = G_CONCAT_VECTORS %b, %a"], R, R),
@@ -118,6 +167,11 @@ def body(name, lines, target):
     entry = "%p:_(p0) = COPY $x0" if target else "%p:_(p1) = COPY $vgpr6_vgpr7"
     if target:
         lines = [line.replace("(p1)", "(p0)").replace(", addrspace 1", "") for line in lines]
+    for space in "35":
+        if f"_space_{space}" in name:
+            entry = f"%p:_(p{space}) = COPY $vgpr6"
+            lines = [line.replace("p1)", f"p{space})").replace("addrspace 1", f"addrspace {space}").replace("i64", "i32").replace("s64", "s32")
+                     for line in lines]
     if name in STORES:
         entry += f"\n  %x:_(s32) = COPY {'$w1' if target else scalar}"
         end = ["RET_ReallyLR" if target else "S_ENDPGM 0"]
@@ -125,13 +179,14 @@ def body(name, lines, target):
         end = ["$vgpr0_vgpr1_vgpr2_vgpr3 = COPY %r", "S_ENDPGM 0, implicit $vgpr0_vgpr1_vgpr2_vgpr3"]
     else:
         end = [f"{scalar} = COPY %r", ("RET_ReallyLR" if target else "S_ENDPGM 0,") + f" implicit {scalar}"]
-    lives = ", ".join(word for word in entry.split() if word.startswith("$"))
+    lives = ", ".join(line.split("COPY ")[1] for line in [*entry.splitlines(), *lines] if "COPY $" in line)
     return f"---\nname: {name}\nbody: |\n  bb.0:\n  liveins: {lives}\n  {entry}\n" + "".join(f"  {line}\n" for line in [*lines, *end]) + "...\n"
 
 
 # The AArch64 functions show that the proof has no condition about the target. The aligned block has one: only AMDGPU can read it.
 CASES = LOADS | STORES | VECTORS, {
-    **{name: (LOADS | STORES)[name] for name in ("halves", "exchanged", "store_halves", "store_exchanged")},
+    **{name: (LOADS | STORES)[name] for name in ("halves", "exchanged", "store_halves", "store_exchanged", "in_halves", "in_exchanged",
+                                                            "in_store_halves", "in_store_lost", "in_past")},
     "block": (SHORTER, COVER, R, P),
 }
 
@@ -162,8 +217,13 @@ def check(target, report):
             assert "refines_of_divided" in (evidence[target] / row["claim"]).read_text(), row
         if found[0] == R:
             assert row["scope"] == "Function" and row["witness"], row
-        if name == "block" and found[0] == N:
+        for side in (row, row.get("reverse", {})):
+            objects = side.get("inputPremises", {}).get("objects")
+            assert bool(objects) == (side.get("status") == R and name in OBJECTS | OBJECT_STORES), (name, side)
+        if name in ("block", "in_block") and found[0] == N:
             assert "aligned block" in row["reason"], row
+        if name in ("in_past", "in_before", "in_wraps", "in_base", "in_store_past"):
+            assert "G_PTR_ADD with inbounds" in row["reason"], row
 
 
 if __name__ == "__main__" and sys.argv[1] == "prove":
@@ -172,3 +232,11 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
 if __name__ == "__main__" and sys.argv[1] == "replay":
     for out in evidence:
         assert run("replay", "--strict", "--evidence", out, code=0)["status"] == "ACCEPTED", out
+    path = evidence[1] / "report.json"
+    text = path.read_text()
+    forged = json.loads(text)
+    forged["runs"][0]["functions"]["in_exchanged"]["inputPremises"]["objects"][0]["end"] = "9"
+    path.write_text(json.dumps(forged, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n")
+    bad = subprocess.run([gm, "replay", "--strict", "--evidence", evidence[1]], capture_output=True)
+    path.write_text(text)
+    assert bad.returncode and b"mismatch" in bad.stderr, bad

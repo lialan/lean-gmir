@@ -241,6 +241,7 @@ EXCEPTIONS = {
     ("GMIR/MemoryProgram.lean", "close", "90ed951a2cd0ebe4696f7ae1"): "execute the user terminator on the certificate world",
     ("GMIR/MemoryReading.lean", "EachMemoryRun", "3adf2f9572aaa9ff92a5393b"): "quantify over each run of the user memory program",
     ("GMIR/MemoryRefute.lean", "block", "8ca7af466f1b518b0e922348"): "the size that LLVM gives to a wider load, from the size, the alignment and the address space",
+    ("GMIR/MemoryObjects.lean", "sumsDefined", "05d99369f514531cb8994b1e"): "the sums with a flag in one certificate execution",
     ("GMIR/MemoryRefute.lean", "grantsBlocks", "c9686b0ab951a8072ab05658"): "each byte of the new loads of one certificate execution",
     ("GMIR/MemoryRefute.lean", "loadsIn", "2e20c3d01a49a5a74102a196"): "the loads of one execution along recorded choices",
     ("GMIR/MemoryRefute.lean", "refutes", "9eea4b6f36343f0d1a2cae24"): "exact solver model or certificate witness checked against both original programs",

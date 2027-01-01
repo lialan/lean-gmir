@@ -4347,6 +4347,58 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
   return Binding;
 }
 
+// Put the object of the pointer into the binding: the register of the function
+// entry with the pointer, and the registers of the sums. There is no object if
+// the pointer is not one register of the function entry.
+static bool stateObject(O &Binding, const ExpandedPair &Expanded) {
+  A InBounds, Kept;
+  std::optional<unsigned> Root, Width;
+  for (unsigned Side : {0u, 1u}) {
+    const auto &Rows = (*Expanded.Object)[Side];
+    const auto &Insts = array(obj(array(Binding, "effects")[Side]), "insts");
+    auto Find = [&](unsigned Row) -> const A * {
+      const A *Found = nullptr;
+      for (const auto &Inst : Insts)
+        if (integer(arr(Inst)[0]) == Row) {
+          if (Found)
+            return nullptr;
+          Found = &arr(Inst);
+        }
+      return Found;
+    };
+    const A *Define = Find(Rows.Root);
+    if (!Define || (*Define)[3] != "COPY")
+      return false;
+    const auto &Read = arr(arr((*Define)[4])[0]);
+    if (Read[0] != "read" || integer(Read[2]) < EntryBase ||
+        Read[1] != (*Define)[1])
+      return false;
+    unsigned Input = integer(Read[2]) - EntryBase, Bits = integer(Read[1]);
+    if (Root.value_or(Input) != Input || Width.value_or(Bits) != Bits)
+      return false;
+    Root = Input;
+    Width = Bits;
+    for (auto [List, Sums] :
+         {std::pair(&InBounds, &Rows.InBounds), std::pair(&Kept, &Rows.Kept)}) {
+      A Registers;
+      for (unsigned Row : *Sums) {
+        // A missing sum is an error and not a sum without a flag.
+        const A *Sum = Find(Row);
+        if (!Sum || ((*Sum)[3] != "G_ADD" && (*Sum)[3] != "G_ADD!u") ||
+            integer((*Sum)[1]) != Bits)
+          return false;
+        Registers.push_back((*Sum)[2]);
+      }
+      List->push_back(std::move(Registers));
+    }
+  }
+  Binding["object"] = O{{"root", *Root},
+                        {"width", *Width},
+                        {"inbounds", std::move(InBounds)},
+                        {"kept", std::move(Kept)}};
+  return true;
+}
+
 // The pointer flags change no answer of another model. Their expansion refuses
 // a function with a register without a value, so splitUndefined does not change
 // such a function.
@@ -4359,7 +4411,8 @@ static V bindFlags(const Pair &P, const O &Analysis, O &Location,
   if (auto Divided = selectDivided(P, Analysis)) {
     auto Checked = bindExpanded(Divided->Pairing, Divided->Analysis, Place,
                                 Profile, /*ComposeRegions=*/false);
-    if (str(obj(Checked), "kind") == "UNSUPPORTED")
+    if (str(obj(Checked), "kind") == "UNSUPPORTED" ||
+        (Divided->Object && !stateObject(*Checked.getAsObject(), *Divided)))
       return Binding;
     Location = std::move(Place);
     return Checked;
@@ -4550,6 +4603,11 @@ bool needsReverseBinding(const O &Binding) {
 void reverseEffects(O &Binding) {
   auto &Effects = *Binding.getArray("effects");
   std::swap(Effects[0], Effects[1]);
+  if (auto *Object = Binding.getObject("object"))
+    for (const char *Key : {"inbounds", "kept"}) {
+      auto &Sums = *Object->getArray(Key);
+      std::swap(Sums[0], Sums[1]);
+    }
   if (auto *Cuts = Binding.getArray("cuts"))
     std::swap((*Cuts)[0], (*Cuts)[1]);
   if (const auto *Dag = Binding.getObject("dag")) {

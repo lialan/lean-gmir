@@ -243,23 +243,26 @@ class Production(unittest.TestCase):
                 self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", PROVED))
                 self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", PROVED))
         # The second private subload exactly reaches the end of the old vector.
-        # Moving it one byte farther leaves no source access covering it.
+        # One byte farther, its address is still in the object, and the access ends after it.
         name = "test_load_private_v2s96_align16"
         old, new = pairs[name]
         outside = new.replace("G_CONSTANT i32 12", "G_CONSTANT i32 13")
         self.assertNotEqual(outside, new)
         with tempfile.TemporaryDirectory() as tmp:
             rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "outside", [old, outside])
-            self.assertEqual(rows[name]["status"], "UNSUPPORTED")
-            self.assertTrue(rows[name]["reason"])
-            self.assertEqual(answer["status"], "ACCEPTED")
+            self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", REFUTED))
+            self.assertEqual(rows[name]["inputPremises"]["objects"][0]["pointer"], "VGPR0")
+            self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", REFUTED))
 
-        for kind in ("load", "store"):
+        # The old G_ANYEXT of the load has undefined high bits, and this form has no counterexample then.
+        for kind, want in (("load", "UNKNOWN"), ("store", REFUTED)):
             name = f"test_{kind}_global_s24_align1"
             old, new = pairs[name]
             wrong = new.replace("G_CONSTANT i32 16", "G_CONSTANT i32 15")
             self.assertNotEqual(wrong, new)
             with self.subTest(kind), tempfile.TemporaryDirectory() as tmp:
                 rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "wrong", [old, wrong])
-                self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", REFUTED))
-                self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", REFUTED))
+                self.assertEqual(rows[name]["status"], want)
+                self.assertEqual(answer["status"], "ACCEPTED")
+                if want == REFUTED:
+                    self.assertEqual((rows[name]["scope"], answer["claim"]["status"]), ("Function", REFUTED))

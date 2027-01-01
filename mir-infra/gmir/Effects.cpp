@@ -3,7 +3,7 @@
 #include "Projection.h"
 namespace mir {
 namespace {
-constexpr unsigned first = 1 << 20;
+constexpr unsigned first = EntryBase;
 // Align the deterministic tail backwards from the return. Every value
 // crossing the cut becomes an output in the prefix theorem. The choice
 // itself remains a ChoiceInst, never an interned pure expression.
@@ -1007,10 +1007,17 @@ static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
       S << "none";
     S << "⟩";
   }
+  const auto *Object = Binding.getObject("object");
+  if (Object)
+    for (unsigned Bound : {ObjectBase, ObjectBase + 1})
+      S << ",⟨" << num(*Object, "width") << "," << Bound << ",none⟩";
   bool Blocks = !Normal && readsBlocks(Binding);
   S << "] " << (Normal ? "true" : "false") << (Blocks ? " true" : "");
   if (Binding.getString("entryPolicy") == EntryPolicy)
     S << inputPremise(Binding, "entryContract", /*Entries=*/true).Query;
+  if (Object)
+    S << " (object := some ⟨object, afterKept, "
+      << (readsBlocks(Binding) ? "true" : "false") << "⟩)";
   S << "\n";
   if (Blocks)
     S << "theorem blocksReadable : MemoryProgram.grantsBlocks contract beforeP "
@@ -1043,6 +1050,24 @@ static void emitMemoryRefutation(raw_ostream &S, const O &Binding,
   }
   emitEntryContract(S, array(Binding, "widths"));
   auto Premise = inputPremise(Binding, "entryContract", /*Entries=*/true);
+  // The statement has the conditions of the object, and the kernel checks them.
+  if (Binding.get("object")) {
+    StringRef Blocks = readsBlocks(Binding) ? "true" : "false";
+    S << "theorem programVerified : (¬beforeP.RefinesOn contract afterP fun z "
+         "=> ("
+      << Premise.Holds << ") z ∧ object.Legal z) ∧\n"
+      << "    MemoryProgram.objectState contract object afterKept " << Blocks
+      << " beforeP afterP witness = true :=\n"
+      << "  MemoryProgram.refuted_in_object (A := " << Premise.Holds
+      << ") object afterKept " << Blocks << "\n    (" << Premise.Evidence
+      << ") (by decide +kernel) (by decide +kernel) (by decide +kernel)\n"
+      << R"(#eval IO.println ("OBJECT " ++ (Lean.toJson ([object.lo, object.hi].map fun r =>
+  match GMIR.entryRegs witness.regs object.w r with
+  | .val v => toString v.toNat
+  | .poison => "poison")).compress)
+)";
+    return;
+  }
   S << "theorem programVerified : ¬beforeP.RefinesOn contract afterP ("
     << Premise.Holds << ") :=\n  "
     << (Through ? "MemoryProgram.not_refinesOn_through allows (" : "")
@@ -1494,6 +1519,30 @@ static void emitWrite(raw_ostream &S, StringRef Name, const A &Store,
       << "Store]\n";
 }
 
+// The programs of the claim, with the checks of the object. ObjectOf.confine
+// (GMIR/MemoryObjects.lean) puts them into the plain code.
+static void emitInsideObject(raw_ostream &S, const O &Object,
+                             const std::string (&Tags)[2]) {
+  S << "def object : ObjectOf := ⟨" << num(Object, "width") << ", "
+    << first + num(Object, "root") << ", " << ObjectBase << ", "
+    << ObjectBase + 1 << "⟩\n";
+  auto List = [&](StringRef Name, const V &Registers) {
+    S << "def " << Name << " : List Nat := [";
+    interleaveComma(arr(Registers), S, [&](const V &R) { S << integer(R); });
+    S << "]\n";
+  };
+  for (unsigned Side : {0u, 1u}) {
+    std::string Name = Side ? "after" : "before";
+    List(Name + "Sums", array(Object, "inbounds")[Side]);
+    S << "def " << Name << "Inside : List MemoryInst := (object.confine "
+      << Name << "Sums " << Name << "Code).get (by decide +kernel)\n"
+      << "def " << Name << "P : MemoryProgram := ⟨[⟨" << Name
+      << "Inside, .ret \"" << Tags[Side]
+      << "\" obs⟩], by decide +kernel, by decide +kernel⟩\n";
+  }
+  List("afterKept", array(Object, "kept")[1]);
+}
+
 // Preserve the exact positions of all stores. In particular a division
 // between two writes can still trap, and the two pointers can alias.
 static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
@@ -1537,6 +1586,7 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
   bool Opens = Tests[0] && !Tests[1];
   // dividedOK reads the address of each old lane after the complete old side.
   bool Divided = Binding.get("divided");
+  const auto *Object = Binding.getObject("object");
   std::string Definitions;
   for (unsigned Side : {0u, 1u}) {
     auto &P = obj(array(Binding, "effects")[Side]);
@@ -1583,10 +1633,13 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
     if (Opens && !Side)
       S << "def openCode : List MemoryInst := " << Open << "[]\n";
     S << "def " << Name << "Code : List MemoryInst := " << Body << "[]\n"
-      << "def " << Name << "P : MemoryProgram := ⟨[⟨" << Name << "Code, .ret \""
-      << Tags[Side] << "\" " << (Returns ? Observed[Side] : "[]")
+      << "def " << Name << (Object ? "Plain" : "P") << " : MemoryProgram := ⟨[⟨"
+      << Name << "Code, .ret \"" << Tags[Side] << "\" "
+      << (Returns ? Observed[Side] : "[]")
       << "⟩], by decide +kernel, by decide +kernel⟩\n";
   }
+  if (Object)
+    emitInsideObject(S, *Object, Tags);
   if (Negative)
     return;
   if (Divided) {
@@ -1596,8 +1649,17 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
       S << (I ? "," : "") << "(" << W << "," << first + I << ")";
     S << R"(]
 theorem verified : dividedOK entries obs beforeCode afterCode = true := by decide +kernel
-theorem programVerified : beforeP.Refines contract afterP :=
+theorem )"
+      << (Object ? "plainVerified : beforePlain.Refines contract afterPlain"
+                 : "programVerified : beforeP.Refines contract afterP")
+      << R"( :=
   MemoryProgram.refines_of_divided (A:=beforeCode) (B:=afterCode) entries verified
+)";
+    if (Object)
+      S << R"(theorem covered : object.coveredOK beforeSums afterSums beforeCode afterCode = true := by decide +kernel
+theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_object object beforeSums afterSums plainVerified
+    (Option.some_get _).symm (Option.some_get _).symm covered
 )";
     return;
   }

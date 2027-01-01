@@ -231,10 +231,10 @@ def ordered (xs : List (Nat × Nat × Nat)) : List (Nat × Nat × Nat) :=
   (xs.eraseDups.toArray.qsort fun a b => a.1 < b.1 || a.1 == b.1 && a.2.1 < b.2.1).toList
 
 /-- With `normal`, the new side has no undefined behavior. With `blocks`, it can read the block of each load of the old
-    side. -/
+    side. With `object`, the state has an object for the pointer, and the accesses are at `places`. -/
 def memoryForms (old new : List Straight) (entries : List Entry) (normal := false) (fuel := 1)
     (hidden : List Nat := []) (blocks := false) (pointers : Option PointerPremise := none)
-    (signs := Signs.each) : IO MemoryAnswer :=
+    (signs := Signs.each) (object : Option ObjectPremise := none) (places : List Place := []) : IO MemoryAnswer :=
   answer (signs := signs) do
     let i ← inputs entries false pointers
     let after ← walkPaths true new i.file fuel
@@ -245,9 +245,17 @@ def memoryForms (old new : List Straight) (entries : List Entry) (normal := fals
     if blocks then
       for p in before do
         for q in after do goal ← andL goal (← grantsBlocks p q)
+    if let some P := object then goal ← andL goal (← objectState P places i.file before after)
     let s ← get
     let writes := (before ++ after).flatMap (·.stores.map fun x => (x.store, x.addr))
     let place (m : Model) (a : Address) : Nat := (m.word s.words[a.1]! + a.2) % 2 ^ 64
+    -- The other bytes of the object. The first row with a byte counts.
+    let whole (m : Model) : List (Nat × Nat × Nat × Nat) := match object with
+      | none => []
+      | some P =>
+        let bound (r : Nat) := (i.words.find? fun (e, _, _) => e.reg == r).elim 0 fun (_, _, x) => m.word x
+        let lo := bound P.object.lo
+        (places.map Place.store).eraseDups.map fun st => (st, lo, bound P.object.hi - lo, 1)
     let keys := i.keys ++ s.cells.map (fun c => #[c.reads.v, c.writes.v]) ++
       s.cells.map (fun c => literals c.byte) ++ coinKeys s
     return (goal, keys, fun m =>
@@ -255,15 +263,18 @@ def memoryForms (old new : List Straight) (entries : List Entry) (normal := fals
       (i.regs m,
        joinRows (ordered (cells.filterMap fun c =>
          if m.lit c.reads.v then some (c.store, place m c.addr, if m.lit c.writes.v then 2 else 1)
-         else none)),
+         else none)) ++ whole m,
        ordered (cells.map fun c => (c.store, place m c.addr, m.word c.byte)),
        coinsOf s fuel (longest new) m,
        (writes.toList.map fun (st, a) => (st, place m a)).eraseDups))
 
 def memory (old new : MemoryProgram) (entries : List Entry) (normal := false) (fuel := 1)
-    (hidden : List Nat := []) (blocks := false) (pointers : Option PointerPremise := none) : IO MemoryAnswer :=
-  let form (p : MemoryProgram) := p.blocks.map fun b => ⟨b.insts.map memoryItem, b.term⟩
-  memoryForms (form old) (form new) entries normal fuel hidden blocks pointers
+    (hidden : List Nat := []) (blocks := false) (pointers : Option PointerPremise := none)
+    (object : Option ObjectPremise := none) : IO MemoryAnswer :=
+  let form (p : MemoryProgram) (code : List MemoryInst → List MemoryInst := id) :=
+    p.blocks.map fun b => ⟨(code b.insts).map memoryItem, b.term⟩
+  memoryForms (form old) (form new (object.elim id (·.keep))) entries normal fuel hidden blocks pointers
+    (object := object) (places := (accessPlaces (old.blocks ++ new.blocks)).eraseDups)
 
 def floatingMemoryItem : FPMemoryInst → Item
   | .fp i => .site i

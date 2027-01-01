@@ -3092,30 +3092,84 @@ struct PlainAccess {
   unsigned Root;
 };
 
-static std::optional<std::vector<PlainAccess>> plainAccesses(const O &Facts) {
-  const auto &Rows = array(Facts, "mi");
-  std::map<unsigned, const O *> Defs;
-  for (const auto &Row : Rows) {
-    const auto &Args = array(obj(Row), "operands");
-    // An immediate has no field `def`.
-    if (Args.empty() || !obj(Args[0]).getBoolean("def").value_or(false))
-      continue;
-    if (auto Reg = obj(Args[0]).getInteger("vreg"))
-      Defs[*Reg] = &obj(Row);
+namespace {
+class PlainAddresses {
+  // The number of the instruction that defines a register.
+  std::map<unsigned, unsigned> Defs;
+  const A &Rows;
+
+public:
+  explicit PlainAddresses(const O &Facts) : Rows(array(Facts, "mi")) {
+    for (auto [I, Row] : llvm::enumerate(Rows)) {
+      const auto &Args = array(obj(Row), "operands");
+      // An immediate has no field `def`.
+      if (Args.empty() || !obj(Args[0]).getBoolean("def").value_or(false))
+        continue;
+      if (auto Reg = obj(Args[0]).getInteger("vreg"))
+        Defs[*Reg] = I;
+    }
   }
-  auto Source = [](const O &MI, unsigned I) -> std::optional<unsigned> {
+  static std::optional<unsigned> source(const O &MI, unsigned I) {
     const auto &Args = array(MI, "operands");
     if (Args.size() <= I)
       return std::nullopt;
     return obj(Args[I]).getInteger("vreg");
-  };
+  }
+  std::optional<unsigned> definition(unsigned Reg) const {
+    auto It = Defs.find(Reg);
+    return It == Defs.end() ? std::nullopt : std::optional(It->second);
+  }
+  // Does an instruction read the register that the instruction `I` defines?
+  bool isUsed(unsigned I) const {
+    auto Reg = source(obj(Rows[I]), 0);
+    return !Reg || llvm::any_of(llvm::enumerate(Rows), [&](const auto &Row) {
+      return Row.index() != I &&
+             llvm::any_of(array(obj(Row.value()), "operands"),
+                          [&](const V &Arg) {
+                            return obj(Arg).getInteger("vreg") == *Reg;
+                          });
+    });
+  }
+  // The root of an address and the sum of the constants.
+  std::pair<unsigned, uint64_t> place(unsigned Reg) const {
+    uint64_t Sum = 0;
+    while (auto I = definition(Reg)) {
+      const O &Def = obj(Rows[*I]);
+      auto Op = str(Def, "mnemonic");
+      auto Next = source(Def, 1);
+      if (!Next || (Op != "COPY" && Op != "G_PTR_ADD"))
+        break;
+      if (Op == "G_PTR_ADD") {
+        auto Offset = source(Def, 2);
+        auto Constant = Offset ? definition(*Offset) : std::nullopt;
+        APInt Value;
+        if (!Constant ||
+            str(obj(Rows[*Constant]), "mnemonic") != "G_CONSTANT" ||
+            obj(array(obj(Rows[*Constant]), "operands")[1])
+                .getString("bits")
+                .value_or("")
+                .getAsInteger(16, Value) ||
+            Value.getActiveBits() > 64)
+          break;
+        Sum += Value.getZExtValue();
+      }
+      Reg = *Next;
+    }
+    return {Reg, Sum};
+  }
+};
+} // namespace
+
+static std::optional<std::vector<PlainAccess>> plainAccesses(const O &Facts) {
+  const auto &Rows = array(Facts, "mi");
+  PlainAddresses Addresses(Facts);
   std::vector<PlainAccess> Result;
   for (const auto &Row : Rows) {
     const auto &MI = obj(Row);
     if (!flag(MI, "load") && !flag(MI, "store"))
       continue;
     auto Name = str(MI, "mnemonic");
-    auto Reg = Source(MI, 1);
+    auto Reg = PlainAddresses::source(MI, 1);
     PlainAccess Access{Name == "G_STORE", 0, 0, 0};
     if ((!Access.Store && !isPlainLoad(Name)) || !Reg ||
         array(MI, "memory").size() != 1 ||
@@ -3124,30 +3178,40 @@ static std::optional<std::vector<PlainAccess>> plainAccesses(const O &Facts) {
             .value_or("")
             .getAsInteger(10, Access.Bytes))
       return std::nullopt;
-    for (auto It = Defs.find(*Reg); It != Defs.end(); It = Defs.find(*Reg)) {
-      const O &Def = *It->second;
-      auto Op = str(Def, "mnemonic");
-      auto Next = Source(Def, 1);
-      if (!Next || (Op != "COPY" && Op != "G_PTR_ADD"))
-        break;
-      if (Op == "G_PTR_ADD") {
-        auto Offset = Source(Def, 2);
-        auto Constant = Offset ? Defs.find(*Offset) : Defs.end();
-        APInt Value;
-        if (Constant == Defs.end() ||
-            str(*Constant->second, "mnemonic") != "G_CONSTANT" ||
-            obj(array(*Constant->second, "operands")[1])
-                .getString("bits")
-                .value_or("")
-                .getAsInteger(16, Value) ||
-            Value.getActiveBits() > 64)
-          break;
-        Access.Offset += Value.getZExtValue();
-      }
-      Reg = Next;
-    }
-    Access.Root = *Reg;
+    std::tie(Access.Root, Access.Offset) = Addresses.place(*Reg);
     Result.push_back(Access);
+  }
+  return Result;
+}
+
+// Take `inbounds` from each sum of `Facts`. There is no result if a sum does
+// not start at `Root`: the claim has one object.
+static std::optional<ExpandedPair::ObjectRows> takeInBounds(O &Facts,
+                                                            unsigned Root) {
+  PlainAddresses Addresses(Facts);
+  auto Define = Addresses.definition(Root);
+  if (!Define)
+    return std::nullopt;
+  ExpandedPair::ObjectRows Result{*Define, {}, {}};
+  for (auto [I, Row] : llvm::enumerate(*Facts.getArray("mi"))) {
+    auto &MI = *Row.getAsObject();
+    if (str(MI, "mnemonic") != "G_PTR_ADD" || !num(MI, "flags"))
+      continue;
+    unsigned Flags = num(MI, "flags");
+    // Without a use, a poison result has no effect.
+    bool Used = Addresses.isUsed(I);
+    if (Used)
+      Result.Kept.push_back(I);
+    if (!(Flags & MachineInstr::InBounds))
+      continue;
+    auto Base = PlainAddresses::source(MI, 1);
+    if (!Base || Addresses.place(*Base).first != Root)
+      return std::nullopt;
+    if (Used)
+      Result.InBounds.push_back(I);
+    // LangRef, getelementptr: inbounds implies nusw.
+    MI["flags"] = Flags & ~(unsigned(MachineInstr::InBounds) |
+                            unsigned(MachineInstr::NoUSWrap));
   }
   return Result;
 }
@@ -3177,10 +3241,26 @@ std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
       }))
     return std::nullopt;
   ExpandedPair Result{P, {}, {}, {}, {}, {}};
+  bool InBounds = false;
   for (V *Endpoint : {&Result.Pairing.old, &Result.Pairing.now}) {
     auto &Facts = *Endpoint->getAsObject()->getObject("facts");
     Facts["straightMemory"] = true;
     Facts["divided"] = true;
+    InBounds |= llvm::any_of(array(Facts, "mi"), [](const V &Row) {
+      return str(obj(Row), "mnemonic") == "G_PTR_ADD" &&
+             (num(obj(Row), "flags") & MachineInstr::InBounds);
+    });
+  }
+  if (InBounds) {
+    Result.Object.emplace();
+    for (unsigned Side : {0u, 1u}) {
+      V &Endpoint = Side ? Result.Pairing.now : Result.Pairing.old;
+      auto Rows = takeInBounds(*Endpoint.getAsObject()->getObject("facts"),
+                               Sides[Side]->front().Root);
+      if (!Rows)
+        return std::nullopt;
+      (*Result.Object)[Side] = std::move(*Rows);
+    }
   }
   Result.Analysis = O{{"context", A{}},
                       {"joints", A{}},

@@ -44,6 +44,9 @@ WAVE = r"AMDGPU\.WaveRead\.Refines \d+ selector beforeP(\.machine(?:\.nondet)?) 
 READ = r"beforeRead\.RefinesWithOn afterRead \(GMIR\.EntryContract\.Holds entryContract\) \(beforeP\.RefinesOn afterP\)"
 # A function with operations that the claim keeps as names has the statement of GMIR.Opaque.
 OPAQUE = r"GMIR\.Opaque\.Refines \(GMIR\.Opaque\.code beforeCode beforeOps\) \(GMIR\.Opaque\.code afterCode afterOps\)"
+# A counterexample with the object of a pointer. The second part has the conditions of its state.
+OBJECT = r"\(¬beforeP\.RefinesOn contract afterP fun z => \(GMIR\.EntryContract\.Holds entryContract\) z ∧ object\.Legal z\) ∧ "\
+         r"MemoryProgram\.objectState contract object afterKept (?:true|false) beforeP afterP witness = true"
 STATEMENTS = dict(
     PROVED=rf"{TOTAL}|beforeP\.Refines(?: contract)? afterP|beforeP\.RefinesOn(?: contract)? afterP(?:{ON}|{GUARD})|{OPAQUE}"
            rf"|{WAVE.format(chr(92) + '1')}|beforeRead\.Refines afterRead beforeP afterP"
@@ -55,10 +58,12 @@ STATEMENTS = dict(
     REFUTED=rf"¬{TOTAL}|¬beforeP\.Refines(?: contract)? afterP|¬beforeP\.RefinesOn(?: contract)? afterP(?:{ON}|{GUARD})"
             rf"|beforeP\.Refuted afterP|beforeP\.RefutedOn afterP{ON}|beforeP\.RefutedIdleOn contract afterP{ON}"
             rf"|¬{WAVE.format(chr(92) + '1')}|¬{READ}"
-            rf"|beforeP\.RefutedInRangeOn afterP{ON} zbad"
+            rf"|beforeP\.RefutedInRangeOn afterP{ON} zbad|{OBJECT}"
             r"|beforeP\.TotalRefutedInRange afterP \(DefinedOn admissibleInputs\) zbad")
 # The driver counts the registers of the entry block from this number.
 ENTRY = 1 << 20
+# The two registers with the bounds of an object have this number and the next one. They are not registers of the function.
+OBJECT_BOUNDS = 1 << 21
 
 
 def completed(run):
@@ -98,7 +103,7 @@ def registers(binding, given):
     names = [n for n, *_ in binding["entry"]] if "entry" in binding else [f"{binding['registerBank']}{k}" for k in range(len(given))]
     if given and isinstance(given[0], list):
         # A machine state: [width, [location, value]]. An absent register is poison.
-        given = {at - ENTRY: value for _, (at, value) in given}
+        given = {at - ENTRY: value for _, (at, value) in given if "object" not in binding or at < OBJECT_BOUNDS}
         assert set(given) <= set(range(len(names))), (names, given)
     else:
         assert len(given) == len(names), (names, given)

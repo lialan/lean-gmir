@@ -588,14 +588,14 @@ These limits also apply:
   `non-integral pointer in address space` and the number.
 - **Flags of `G_PTR_ADD`.** `nuw` has its full meaning, the same as `nuw` on `G_ADD`: the result is poison if the
   unsigned sum of the address and the offset wraps. A function with floating-point operations refuses it. `nusw` and `inbounds` have a model for one pointer in a function
-  with one block and without a memory access, a call, an undefined value or a virtual interface. In another function they
-  are `UNSUPPORTED`.
+  with one block and without a memory access, a call, an undefined value or a virtual interface. `inbounds` also has a model for
+  [split and merged accesses](#split-and-merged-accesses). In another function they are `UNSUPPORTED`.
   - `nusw`: the result is poison if the unsigned address plus the signed offset is not an address.
   - `inbounds`: `nusw`, and the base and the result are in one object. The tool has no bounds of an object, so this second
     condition is in the [preservation tier](#operations-without-a-bit-exact-meaning). The new side can drop `inbounds`, or
     keep it for an equal base and an equal offset. The Lean kernel compares the values of the base and the offset.
-  - If only the new side has `inbounds`, the answer is `UNKNOWN` with the reason
-    `G_PTR_ADD: the new side adds inbounds, and the model has no object bounds`. A wrong change of a function with
+  - In a function without a memory access, if only the new side has `inbounds`, the answer is `UNKNOWN` with the reason
+    `G_PTR_ADD: the new side adds inbounds, and the model has no object bounds`. A wrong change of such a function with
     `inbounds` is `UNKNOWN` and never `REFUTED`.
 - **Address spaces in memory.** Loads and stores have a model for the AMDGPU
   address spaces 0, 1, 3, 4 (loads only) and 5, and for the AArch64 address space
@@ -1141,7 +1141,26 @@ selects this form if all of these conditions hold:
 
 The Lean kernel checks the rest with `dividedOK` (`GMIR/MemorySplit.lean`): the old side permits each byte, the old accesses
 give the alignment of each new access, and each bit of a stored or returned value is equal. The old access also shows
-that a new `nuw G_PTR_ADD` does not wrap. The flag `inbounds` on only the new side has no proof here.
+that a new `nuw G_PTR_ADD` does not wrap.
+
+If a `G_PTR_ADD` of one side has the flag `inbounds`, the claim has one object for the pointer (`GMIR/MemoryObjects.lean`). The
+pointer must be one register of the function entry. The object is a range of addresses, equal for both sides:
+
+- An access of a side outside of the object is undefined behavior.
+- The result of a flagged `G_PTR_ADD` is poison if the address before or after the sum is not in the object and not its end, or if
+  the property `nusw` is false. An offset of 0 has no condition.
+
+A proof is for each object, also for an object at the address 0. It needs the old accesses: if they access the bytes from `p + a` to
+`p + b` without a hole, a new flag is correct for two addresses from `p + a` to `p + b`. Else the result is `UNKNOWN`, and the reason names the flag.
+
+A counterexample states one object, in the field [`inputPremises`](reference.md). The Lean kernel checks these conditions:
+
+- The object does not start at 0, its end does not wrap, and its size is less than one half of the address space. LLVM excludes the
+  address 0 only in the address space 0. In the other address spaces the tool gives no counterexample with an object at 0.
+- Each byte of the object permits a read.
+- The old side has no undefined behavior.
+- Each executed sum of the new side with a flag has a value, so a flag is never the reason for the difference.
+- On AMDGPU, the object contains the aligned block of each old load.
 
 Limits:
 
