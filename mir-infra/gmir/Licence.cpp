@@ -2318,8 +2318,33 @@ private:
 
 bool emitFloatFlow(raw_ostream &OS, const O &Binding, bool Negative) {
   FlowPlan P(Binding);
-  if (!P.Unsupported.empty() || (!Negative && !P.Equal))
+  if (!P.Unsupported.empty())
     return false;
+  if (!Negative && !P.Equal) {
+    // The expressions are not equal. Try one local rule for each block.
+    std::vector<FlowCode> Code;
+    for (const auto &Block : P.Full.Blocks) {
+      const auto &Step = Block.Steps.front();
+      if (Block.Steps.size() != 1 || Step.Access[0] || Step.Access[1] ||
+          !Step.Program[0] || !Step.Program[1] || !Step.Old.Choices.empty() ||
+          !Step.New.Choices.empty())
+        return false;
+      Code.push_back({{&Step.Old.Program, &Step.New.Program},
+                      {Block.Jump[0], Block.Jump[1]}});
+    }
+    auto Regions = planFlowRegions(Code);
+    if (!Regions)
+      return false;
+    emitFrame(OS, Binding, P.Full.Blocks, {});
+    for (bool New : {false, true}) {
+      StringRef Name = New ? "n" : "o";
+      PartNames Parts{P.Full.Blocks, New, Name, Name};
+      emitParts(OS, Parts, /*Changed=*/false);
+      emitFlowProgram(OS, Binding, New ? "afterP" : "beforeP", Parts);
+    }
+    emitFlowRegions(OS, Code, *Regions);
+    return true;
+  }
   const StringRef Proof =
       "FPMemoryProgram.refines_of_flow starts flow (by kernel_rfl) (by "
       "kernel_rfl)\n    (by decide +kernel) (by kernel_rfl)";
