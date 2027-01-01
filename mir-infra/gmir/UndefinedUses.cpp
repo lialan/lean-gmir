@@ -144,10 +144,13 @@ bool UndefinedUses::slides(const Row &R, const BitSets &Sets) const {
        R.Intrinsic != Intrinsic::riscv_vslide1down_mask))
     return false;
   unsigned Moved = Up ? 2 : 3;
+  unsigned Element = R.Defs.empty() ? 0 : shape(R.Defs[0]).Width;
   return R.Uses.size() > Moved &&
          llvm::all_of(llvm::drop_begin(R.Uses, Moved), [&](const auto &Use) {
            return bits(Sets, Use).isZero();
-         });
+         }) &&
+         // A smaller scalar is sign-extended, which copies its sign bit.
+         (Up || (Element && shape(R.Uses[2]).Width >= Element));
 }
 
 bool UndefinedUses::sameLanes(const Row &R) const {

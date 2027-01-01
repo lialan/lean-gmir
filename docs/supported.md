@@ -162,9 +162,10 @@ If neither claim has a proof, the answer is `UNKNOWN`, and the reason names the 
 - The instruction copies one part of an undefined operand to more than one place, for example a `G_SHUFFLE_VECTOR` that repeats a lane
   without a value. The tool has a list of the opcodes that do not copy a part. Each other opcode counts as an instruction that copies.
   A lane read (`G_AMDGPU_READANYLANE`, `llvm.amdgcn.readfirstlane`, `llvm.amdgcn.readlane`) does not copy, because a claim is about one
-  active lane. A RISC-V slide does not copy if its offset, mask and length have values.
+  active lane. The lane number of `llvm.amdgcn.readlane` must have a value. A RISC-V slide does not copy if its offset, mask and length have
+  values, and if the scalar of a slide by one element is not smaller than an element.
 - LLVM replaces the operation by an undefined value, but the operation cannot give each value: `G_FPTOSI`, `G_FPTOUI`, a pointer cast to
-  a larger type, and a shift or a lane read whose undefined operand is always in range.
+  a larger type, and a shift or a `G_EXTRACT_VECTOR_ELT` whose undefined amount or index is always in range.
 - The result is the condition of a branch or the address of an access. This is undefined behavior. So there is no proof if the new side
   has it, and no counterexample if the old side has it.
 
@@ -173,7 +174,8 @@ The tool uses this rule for each bit of a register:
 - All bits of a `G_IMPLICIT_DEF` are undefined. Of a `G_ANYEXT`, and of a `G_LOAD` from a type that is smaller than its result, only the
   high bits are undefined.
 - The tool finds the bits of each result that depend on an undefined bit. For example, `G_AND` with a constant removes bits, and `G_ADD`
-  depends on each lower bit. If the tool has no rule for an opcode, or the instruction has a flag such as `nuw`, all bits of the result depend.
+  depends on each lower bit. A constant is a `G_CONSTANT`, also through `COPY`, `G_BUILD_VECTOR`, `G_ZEXT`, `G_SEXT` or `G_TRUNC` without
+  flags. If the tool has no rule for an opcode, or the instruction has a flag such as `nuw`, all bits of the result depend.
 - A use counts only if it reads a bit that depends. A `G_TRUNC` to the low bits of a `G_ANYEXT` does not count, because LLVM must keep these
   bits.
 - The arbitrary value of a use has the other bits of the result. It is poison if the result is poison.
