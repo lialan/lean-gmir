@@ -123,10 +123,59 @@ def scale_steps(ty, numerator, result="%r", far=0, near=0, large=0, small=0, sub
     factor = s.choose(over, one if numerator else up, factor)
     zero = s.add(f"G_BITCAST {s.literal(0)}", ty)
     both = [s.add(f"G_FCMP floatpred(oeq), {reg}({ty}), {zero}", "i1") for reg in ("%x", "%y")]
-    invalid = s.add(f"G_BITCAST {s.literal((3 << s.width - 2) | s.top << s.fraction | 1 << s.fraction - 1)}", ty)
+    missing = [s.add(f"G_FCMP floatpred(uno), {reg}({ty}), {reg}", "i1") for reg in ("%x", "%y")]
+    if default == "constant":
+        result = s.add(f"G_BITCAST {s.literal((3 << s.width - 2) | s.top << s.fraction | 1 << s.fraction - 1)}", ty)
+    elif default:
+        # A NaN for all operands. Its payload can be that of each operand.
+        infinite = [s.add(f"G_BITCAST {s.literal(sign << s.width - 1 | s.top << s.fraction)}", ty) for sign in (0, 1)]
+        result = s.add("G_FADD " + ", ".join(
+            [s.choose(missing[0], "%x", infinite[0]), s.choose(missing[1], "%y", infinite[1])]), ty)
+    else:
+        result = zero
     product = s.add(f"G_FMUL {'%x' if numerator else '%y'}, {factor}", ty)
-    s.choose(s.either(*both), invalid if default else zero, product, name="%r")
+    s.choose(s.either(s.either(*both), missing[0 if numerator else 1]), result, product, name="%r")
     return s.lines
+
+
+def invalid():
+    """div.scale gives a NaN for a zero operand. LLVM does not fix its sign, and the payload can be zero or that of an operand."""
+    for ty, top, fraction in (("f32", 0xFF, 23), ("f64", 0x7FF, 52)):
+        width = 32 if ty == "f32" else 64
+        word, two = f"i{width}", (SINGLE if ty == "f32" else DOUBLE)[:2]
+
+        def value(name, bits):
+            return [constant(f"{name}w", bits - (1 << width) if bits >> width - 1 else bits, word), f"%{name}:_({ty}) = G_BITCAST %{name}w"]
+
+        def nan(payload=0, sign=0):
+            return sign << width - 1 | top << fraction | 1 << fraction - 1 | payload
+
+        one, infinity = top // 2 << fraction, top << fraction
+        # The proof takes the positive NaN with a payload of zeros from the set. A right pair with another NaN has no proof.
+        for name, x, y, k in (("first", 0, one, 1), ("second", one, 0, 0), ("both", 0, 0, 1), ("numerator", nan(5), one, 1),
+                              ("denominator", one, nan(5), 0), ("zero_nan", 0, nan(5), 1), ("zero_infinity", 0, infinity, 0)):
+            # The new side compares the bits with one NaN, and the old side has the answer that they are equal.
+            pin = [*value("x", x), *value("y", y), scale("q", "c", k, ty), f"%b:_({word}) = G_BITCAST %q({ty})",
+                   value("n", nan(0, 1))[0], f"%e:_(i1) = G_ICMP intpred(eq), %b({word}), %nw", "%r:_(i32) = G_ZEXT %e(i1)"]
+            yield f"nan_{name}_bits_{ty}", [constant("r", 1, "i32")], pin, REFUTED, "i32"
+            # An infinity is not a NaN.
+            yield (f"nan_{name}_infinity_{ty}", [*value("x", x), *value("y", y), scale("r", "c", k, ty)], value("r", infinity),
+                   REFUTED, ty)
+            for sign in (0, 1):
+                yield (f"nan_{name}_{sign}_{ty}", [*value("x", x), *value("y", y), scale("r", "c", k, ty)], value("r", nan(0, sign)),
+                       "UNKNOWN" if sign else PROVED, ty)
+        # The payload of a NaN operand, also if the instruction does not select this operand.
+        yield f"nan_payload_{ty}", [*value("x", 0), *value("y", nan(5)), scale("r", "c", 1, ty)], value("r", nan(5)), "UNKNOWN", ty
+        yield f"nan_other_{ty}", [*value("x", nan(3)), *value("y", nan(5)), scale("r", "c", 1, ty)], value("r", nan(5)), "UNKNOWN", ty
+        # LLVM permits a payload that the target adds, and it does not name one.
+        yield f"nan_added_{ty}", [*value("x", 0), *value("y", one), scale("r", "c", 1, ty)], value("r", nan(5)), "UNKNOWN", ty
+        yield (f"nan_product_{ty}", [*value("x", 0), *value("y", one), scale("r", "c", 1, ty)],
+               [*value("x", 0), *value("y", infinity), f"%r:_({ty}) = G_FMUL %x, %y"], "UNKNOWN", ty)
+        zero = [*two, *value("o", 0), f"%t:_(i1) = G_FCMP floatpred(oeq), %x({ty}), %o"]
+        chosen = [*zero, scale("q", "c", 1, ty), *value("n", nan()), f"%r:_({ty}) = G_SELECT %t(i1), %n, %q"]
+        yield f"nan_input_{ty}", [*two, scale("r", "c", 1, ty)], chosen, "UNKNOWN", ty
+        # A number is not a NaN.
+        yield (f"nan_number_{ty}", [two[1], *value("x", 0), scale("r", "c", 1, ty)], [two[1], *value("r", 0)], REFUTED, ty)
 
 
 def fixup_steps(ty, special=615, far=0, overflow=True):
@@ -165,7 +214,8 @@ def division():
             yield f"scale_steps_{k}_{ty}", [*two, *scale_steps(ty, k)], real, PROVED, ty
             # Each row changes the branch for one class of operands.
             for name, change in (("far", {"far": 1}), ("near", {"near": -1}), ("large", {"large": 1}), ("small", {"small": -1}),
-                                 ("subnormal", {"subnormal": False}), ("zero", {"default": False}), ("below", {"below": False})):
+                                 ("subnormal", {"subnormal": False}), ("zero", {"default": False}), ("constant", {"default": "constant"}),
+                                 ("below", {"below": False})):
                 yield f"scale_{name}_{k}_{ty}", [*two, *scale_steps(ty, k, **change)], real, REFUTED, ty
         flag = [*two, scale("s", "c", 1, ty), "%r:_(i32) = G_ZEXT %c(i1)"]
         yield f"flag_steps_{ty}", [*two, *scale_steps(ty, 1, "flag")], flag, PROVED, "i32"
@@ -249,7 +299,7 @@ def weak():
 
 
 def pairs():
-    return {name: row for name, *row in (*fract(), *legacy(), *flags(), *division(), *workitem(), *wave(), *impossible())}
+    return {name: row for name, *row in (*fract(), *legacy(), *flags(), *division(), *invalid(), *workitem(), *wave(), *impossible())}
 
 
 def gaps():

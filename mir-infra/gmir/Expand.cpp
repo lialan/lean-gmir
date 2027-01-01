@@ -334,6 +334,25 @@ struct Expander {
                   number(F.Width, 2 * F.Bias + 1));
   }
 
+  // Each NaN that LangRef permits for an operation with the operands `X`:
+  // "Behavior of Floating-Point NaN values". The sign is free, and the payload
+  // is zero, that of an operand that is a NaN, or one that the target adds. So
+  // a constant is wrong here. This sum is a NaN for all operands: a number is
+  // replaced by an infinity, and the sum of the two infinities is invalid.
+  // `NoNumber` has the test of each operand.
+  unsigned eachNaN(const Format &F, std::array<unsigned, 2> X,
+                   ArrayRef<unsigned> NoNumber) {
+    APInt Infinity(F.Width, uint64_t(2 * F.Bias + 1) << F.Fraction);
+    unsigned Sum = clone(X[0]);
+    unsigned Left =
+        select(0, Sum, NoNumber[0], X[0], constantLike(Sum, F, Infinity));
+    unsigned Right =
+        select(0, Sum, NoNumber[1], X[1],
+               constantLike(Sum, F, Infinity | APInt::getSignMask(F.Width)));
+    emit(TargetOpcode::G_FADD, "G_FADD", 0, Sum, {Left, Right});
+    return Sum;
+  }
+
   // V_FRACT, `looseValue .fract` and `F64.fract`: x - floor(x) with one
   // rounding, and at most the largest number below 1. An infinity gives a NaN,
   // because the difference of two equal infinities is invalid. The flags apply
@@ -414,15 +433,18 @@ struct Expander {
     unsigned Product = clone(Dst);
     emit(TargetOpcode::G_FMUL, "G_FMUL", 0, Product,
          {Numerator ? N : D, Factor});
-    // A zero operand gives the default NaN of the architecture.
+    // A zero operand or a NaN in the selected operand gives a NaN. The product
+    // of a number and a factor is not a NaN.
     unsigned Zero = constantLike(Dst, F, APInt(F.Width, 0));
     unsigned Either = binary(TargetOpcode::G_OR, "G_OR", "i1",
                              floatTest(CmpInst::FCMP_OEQ, 0, N, Zero),
                              floatTest(CmpInst::FCMP_OEQ, 0, D, Zero));
-    unsigned Default = constantLike(
-        Dst, F, APInt::getHighBitsSet(F.Width, F.Width - F.Fraction + 1));
+    unsigned NoNumber[] = {floatTest(CmpInst::FCMP_UNO, 0, N, N),
+                           floatTest(CmpInst::FCMP_UNO, 0, D, D)};
+    Either =
+        binary(TargetOpcode::G_OR, "G_OR", "i1", Either, NoNumber[!Numerator]);
     emit(TargetOpcode::G_SELECT, "G_SELECT", 0, Dst,
-         {Either, Default, Product});
+         {Either, eachNaN(F, {N, D}, NoNumber), Product});
     return true;
   }
 

@@ -15,6 +15,9 @@ steps that mir-infra/gmir/Expand.cpp puts in the program. So this file does NOT 
 `amdgpu-intrinsics` does that: it proves for all inputs that the C++ expansion has the value of the same steps in MIR, and
 it refutes the steps with a change in one branch.
 
+`invalid` is one NaN of the model. The C++ code must not use it as the one result: LangRef also permits the other sign and the
+payload of each NaN operand. `agrees` does not see this error, because it ignores the sign. The rows `nan_*` of the suite test it.
+
 The comparison has points on both sides of each limit of the models. It is not a proof for all inputs. A NaN result agrees
 if it is in the set of the tool (`agrees`). -/
 namespace DivisionBridge

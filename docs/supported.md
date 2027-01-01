@@ -1267,6 +1267,16 @@ These opcodes have a full meaning. The three columns are the function path of
   `fract` and `fmul.legacy` can have the flags `nnan`, `ninf` and `nsz`. The `div` intrinsics can have no flag.
   A NaN result has the set of values that LangRef permits for the operation, and not the one value of the hardware. For
   example, `fmul.legacy` with exchanged operands is `PROVED`, but the hardware can select another payload for two NaNs.
+  `div.scale` gives a NaN if an operand is a zero, or if the operand that it selects is a NaN. The hardware gives one negative
+  NaN for a zero. The tool permits the two signs, the payload of zeros and the payload of each operand that is a NaN.
+  If the new side has a constant in place of this NaN, only the positive NaN with a payload of zeros has a proof. Another
+  permitted NaN is `UNKNOWN`.
+  `div.fixup` is the division of its third operand by its second operand if this division has a NaN result. So the payload of its first
+  operand, the quotient, is not in the set. If the two operands are numbers that are not zero, a quotient that is a NaN gives an infinity
+  or a zero with the sign of the division. This is the rule of the rocjitsu model. LLVM does not state it.
+  The payloads that the target adds are an assumption: those of an intrinsic are the payloads of the generic operation that gives the
+  NaN in the model. This is `G_FSUB` for `fract`, `G_FMUL` for `fmul.legacy`, `G_FMA` for `div.fmas` with a false condition, `G_FDIV`
+  for `div.fixup`, and `G_FADD` for `div.scale`.
   The search for a counterexample does not have the scaled sum of `div.fmas`. So a wrong change of it is `UNKNOWN`.
 - **The number of a workitem.** The limit of the launch must be one less than a power of two. Without an input register in the
   function information, the result is `UNSUPPORTED`. A launch gives no number above its limit, and 0 in the other bits of a
