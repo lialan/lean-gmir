@@ -43,8 +43,8 @@ def check(op, report, proven, unknown, unsupported):
         assert rows[f"test_{op}_v2s32_to_v2s32"]["status"] == "PROVED"
 
 
-for op, proven, unknown, unsupported in (("sitofp", 26, 2, 8), ("uitofp", 24, 10, 0),
-                                         ("fptosi", 34, 2, 10), ("fptoui", 34, 8, 4)):
+for op, proven, unknown, unsupported in (("sitofp", 26, 10, 0), ("uitofp", 24, 10, 0),
+                                         ("fptosi", 34, 8, 4), ("fptoui", 34, 8, 4)):
     if sys.argv[1] == "prove":
         result = subprocess.run([gm, "pass", source / f"legalize-{op}.mir", "--forward",
                                  "--strict-ci", "--no-cache", "--output", op], capture_output=True)

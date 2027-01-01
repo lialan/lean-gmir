@@ -433,7 +433,9 @@ static bool isConversionStep(const Graph &G, const Node &N) {
            N.op == "G_ASHR" || N.op == "G_FSHL" || N.op == "G_FSHR" ||
            N.op == "G_ROTL" || N.op == "G_ROTR" || N.op == "G_UADDO" ||
            N.op == "G_USUBO" || N.op == "G_UADDE" || N.op == "G_USUBE" ||
-           isScan(N.op) || isReciprocal(N.op);
+           isScan(N.op) || isReciprocal(N.op) ||
+           (N.op == "G_INTRINSIC" &&
+            scalarOp(G.mi(&N - G.nodes.data())) == SignScan);
   // The term keeps the payload of a NaN, and LLVM permits other payloads. The
   // result of an integer conversion is not a NaN.
   return !num(G.mi(&N - G.nodes.data()), "flags") &&
@@ -845,13 +847,18 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   auto HasConversion = [](const Graph &G) {
     return llvm::any_of(G.nodes, [](const Node &N) { return isIntToFP(N.op); });
   };
+  auto HasTruncation = [](const Graph &G) {
+    return llvm::any_of(G.nodes, [](const Node &N) { return isFPToInt(N.op); });
+  };
   // No other model has a conversion, so this changes no answer of one.
   bool Conversion = gpu && (HasConversion(old) || HasConversion(now));
-  auto FPCode = [&Effects, Selection, AArch64, Conversion](const Graph &G) {
+  bool Steps =
+      Conversion || (gpu && (HasTruncation(old) || HasTruncation(now)));
+  auto FPCode = [&Effects, Selection, AArch64, Steps](const Graph &G) {
     return llvm::all_of(G.nodes, [&](const Node &N) {
       return G.mi(&N - G.nodes.data()).get("opaque") ||
              isFloatOperation(G.facts, N, Effects.ReadFP, Selection, AArch64) ||
-             (Conversion && isConversionStep(G, N));
+             (Steps && isConversionStep(G, N));
     });
   };
   auto HasCanon = [](const Graph &G) {

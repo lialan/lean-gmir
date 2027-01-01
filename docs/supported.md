@@ -1428,9 +1428,9 @@ In a function these limits apply:
   `requires preserved denormals for floating-point operation`. This applies also if the result does not depend on the mode.
 - With `nneg` on `G_UITOFP`, a negative operand gives poison.
 
-On AMDGPU, a function with one of these conversions can also have the integer operations of a lowered conversion or
-division: `G_UMIN`, `G_MUL`, `G_UMULH`, `G_ASHR`, `G_UADDO`, `G_UADDE`, `G_USUBO`, `G_USUBE`, the funnel shifts, the
-rotates, `G_AMDGPU_FFBH_U32` and `G_AMDGPU_FFBL_B32`. They have the same meaning as in an integer function. `G_FLDEXP` is permitted if it has no flag and its
+On AMDGPU, a function with one of these conversions, with `G_FPTOSI` or with `G_FPTOUI` can also have the integer operations
+of a lowered conversion or division: `G_UMIN`, `G_MUL`, `G_UMULH`, `G_ASHR`, `G_UADDO`, `G_UADDE`, `G_USUBO`, `G_USUBE`, the
+funnel shifts, the rotates, `G_AMDGPU_FFBH_U32`, `G_AMDGPU_FFBL_B32` and `llvm.amdgcn.sffbh`. They have the same meaning as in an integer function. `G_FLDEXP` is permitted if it has no flag and its
 first operand is the result of an integer conversion, because this value is not a NaN. The lowering of a conversion from
 `i64` gets a proof if the operand is a constant. For each other operand the result is `UNKNOWN`, or `REFUTED` if the
 lowering is wrong.
