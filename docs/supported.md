@@ -634,7 +634,7 @@ These limits also apply:
   The two must be equal, because the type decides which memory the instruction accesses. If they are different, the result is
   `UNSUPPORTED`. LLVM accepts such MIR for a plain access, but only tests that are written by hand usually have it. One form is an
   exception: both functions start with the same volatile load from the same unspecified address, and the claim is about each value that
-  this load can give.
+  this load can give. Also a pointer in space 4 with a memory operand in space 1, or the reverse, is `UNSUPPORTED`.
   The tool knows the address operand of each operation that a model of the memory accepts, and of `G_PREFETCH`, `G_VASTART` and
   `G_VAARG`. The limit is not for another operation that has a memory operand, for example a barrier. A claim can only say that the two
   sides have the same such operation with the same memory operand, and it has no address.
