@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -400,6 +401,22 @@ cat log >&2
         self.assertTrue(records, result.stderr[:900])
         self.assertEqual(records[-1]["format"], "MirDiagnostic/v1")
         return records[-1]
+
+    def test_lean_worker_reply(self):
+        # The native driver locates the worker relative to its executable.
+        driver = self.root / ".build/mir/gmir-native"
+        driver.parent.mkdir(parents=True)
+        shutil.copy(BIN / driver.name, driver)
+        (driver.parent / "mir-llc").symlink_to(BIN / "mir-llc")
+        worker = self.root / ".lake/build/bin/gmir"
+        worker.parent.mkdir(parents=True)
+        for size, reason in [(3, "invalid Lean worker frame"),
+                             (2, "unexpected Lean response count")]:
+            with self.subTest(size=size):
+                worker.write_text(f"#!/bin/sh\nprintf '\\000\\000\\000\\00{size}[]'\n")
+                worker.chmod(0o700)
+                result = self.diagnostic(driver, "check", ROOT / "examples/xor.mir")
+                self.assertEqual((result["code"], result["reason"]), ("INVALID_INPUT", reason))
 
     def test_diagnose_llvm_input(self):
         left, right = self.root / "a.mir", self.root / "bad input.mir"
