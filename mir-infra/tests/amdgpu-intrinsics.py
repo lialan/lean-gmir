@@ -253,17 +253,18 @@ def pairs():
 
 
 def gaps():
-    """A flag without a meaning for the instruction, a type without an instruction, and a CPU without a model."""
-    yield "flag_contract", "gfx1250", [*SINGLE, intrinsic("fract", "%x", flags="contract ")], "llvm.amdgcn.fract: instruction flags"
-    yield "flag_division", "gfx1250", [*SINGLE, intrinsic("div.fixup", "%x", "%y", "%z", flags="nnan ")], "llvm.amdgcn.div.fixup: instruction flags"
+    """A flag without a meaning for the instruction, a type without an instruction, and a CPU without a model. These functions are
+    in the preservation tier (mir-infra/tests/opaque.py), and the tier does not know the value."""
+    yield "flag_contract", "gfx1250", [*SINGLE, intrinsic("fract", "%x", flags="contract ")], "fract"
+    yield "flag_division", "gfx1250", [*SINGLE, intrinsic("div.fixup", "%x", "%y", "%z", flags="nnan ")], "div.fixup"
     half = [*SINGLE, "%h:_(f16) = G_FPTRUNC %x(f32)"]
     yield ("half_legacy", "gfx1250", [*half, intrinsic("fmul.legacy", "%h", "%h", ty="f16", result="%m"), "%r:_(f32) = G_FPEXT %m(f16)"],
-           "llvm.amdgcn.fmul.legacy: unsupported type f16")
+           "fmul.legacy")
     for name, args in (("fract", ("%h",)), ("div.fixup", ("%h", "%h", "%h"))):
         yield (f"half_{name[-5:]}", "gfx1200", [*half, intrinsic(name, *args, ty="f16", result="%m"), "%r:_(f32) = G_FPEXT %m(f16)"],
-               f"llvm.amdgcn.{name}: unsupported type f16")
-    yield "old_fract", "gfx900", [*SINGLE, intrinsic("fract", "%x")], "llvm.amdgcn.fract: no model for the CPU gfx900"
-    yield "old_fixup", "gfx90a", [*SINGLE, intrinsic("div.fixup", "%x", "%y", "%z")], "llvm.amdgcn.div.fixup: no model for the CPU gfx90a"
+               name)
+    yield "old_fract", "gfx900", [*SINGLE, intrinsic("fract", "%x")], "fract"
+    yield "old_fixup", "gfx90a", [*SINGLE, intrinsic("div.fixup", "%x", "%y", "%z")], "div.fixup"
 
 
 def module(functions):
@@ -296,32 +297,34 @@ def run(*args, code):
 
 
 def files():
-    known, unsupported = pairs(), list(gaps())
+    known, stepless = pairs(), list(gaps())
     for side, name in enumerate(("intrinsics-before.mir", "intrinsics-after.mir")):
         rows = [(key, "gfx1250", row[side], row[3]) for key, row in known.items()]
-        rows += [(key, cpu, lines if side else [*SINGLE, number("r", "0.0")], "f32") for key, cpu, lines, _ in unsupported]
+        rows += [(key, cpu, lines if side else [*SINGLE, number("r", "0.0")], "f32") for key, cpu, lines, _ in stepless]
         rows += [(key, "gfx1250", row[side], row[2]) for key, *row in weak()]
         Path(name).write_text(module(rows))
-    return known, unsupported
+    return known, stepless
 
 
 if __name__ == "__main__" and sys.argv[1] == "prove":
-    known, unsupported = files()
+    known, stepless = files()
     rows = run("diff", "intrinsics-before.mir", "intrinsics-after.mir", "--forward", "--strict-ci", "--output", evidence,
                code=4)["runs"][0]["functions"]
     wrong = {}
     for name, (_, _, want, _) in known.items():
         row = rows[name]
-        if row["status"] != want or bool(row.get("witness")) != (want == REFUTED):
+        # A function with steps does not use the preservation tier.
+        if row["status"] != want or bool(row.get("witness")) != (want == REFUTED) or row.get("opaque"):
             wrong[name] = row["status"], row.get("reason")
-    for name, _, _, reason in unsupported:
-        if (rows[name]["status"], rows[name]["reason"]) != ("UNSUPPORTED", f"G_INTRINSIC: {reason}"):
+    for name, _, _, operation in stepless:
+        reason = f"value of an operation is not known: G_INTRINSIC llvm.amdgcn.{operation}"
+        if rows[name]["status"] != "UNKNOWN" or reason not in rows[name]["reason"] or rows[name].get("witness"):
             wrong[name] = rows[name]["status"], rows[name].get("reason")
     for name, _, _, _, proved in weak():
         if (rows[name]["status"] == PROVED) != proved or rows[name]["status"] == "UNSUPPORTED":
             wrong[name] = rows[name]["status"], rows[name].get("reason")
     assert not wrong, wrong
-    assert rows.keys() == known.keys() | {name for name, *_ in (*unsupported, *weak())}
+    assert rows.keys() == known.keys() | {name for name, *_ in (*stepless, *weak())}
     # The scaled sum is the one operation of the library that no generic opcode has.
     claim = (evidence / rows["fmas_condition_f32"]["claim"]).read_text()
     assert ".divFmas" in claim
