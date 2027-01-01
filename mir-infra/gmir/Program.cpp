@@ -294,7 +294,10 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         continue;
       }
       const auto &Mem = obj(array(mi, "memory")[0]);
-      unsigned Bits = integerShape(str(Mem, "llt")).Width;
+      // No access stores a part of a pointer.
+      unsigned Bits = PointerSpaces.count(v)
+                          ? width.at(v)
+                          : integerShape(str(Mem, "llt")).Width;
       unsigned Bytes;
       require(!StringRef(str(Mem, "bytes")).getAsInteger(10, Bytes),
               "store size");
