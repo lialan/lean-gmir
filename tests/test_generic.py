@@ -33,6 +33,8 @@ def check_domains(source, output):
 def complete_domains():
     path = Path("tests/CompleteDomains.lean")
     result = subprocess.run(["lake", "env", "lean", path], stdout=subprocess.PIPE, text=True, check=True)
+    if "sorryAx" in result.stdout:
+        raise AssertionError("CompleteDomains.lean depends on sorryAx")
     check_domains(path.read_text(), result.stdout)
     return result.stdout
 

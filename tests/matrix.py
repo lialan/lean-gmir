@@ -119,15 +119,16 @@ COUNT_MASK = re.compile(r"RD02|loop_duty|total_conclusion|straight_line_branch_a
 FOREIGN = re.compile(r"aarch64|riscv|mips|test_pack|test_known_tuple", re.I)
 # The Lean files of the P0 acceptance cases. Each other file of tests/ is in group 1.
 P0_LEAN = {
-    "PreISelComposition", "RegionArith", "RegionArithSites", "RegionBehavior", "RegionBulk", "RegionChoice",
-    "RegionControl", "RegionConvert", "RegionDivisions", "RegionFacts", "RegionFastMath", "RegionFlags",
-    "RegionFloat", "RegionFloatMatrix", "RegionFloatMemory", "RegionFloatMode", "RegionFloatUnary",
-    "RegionFloatVector", "RegionForms", "RegionFused", "RegionPacking", "RegionShifts"}
+    "PreISelComposition", "RegionBulk", "RegionControl", "RegionDivisions", "RegionFacts", "RegionFlags",
+    "RegionFloatUnary", "RegionForms", "RegionFused", "RegionPacking", "RegionShifts"}
 # Reflection.lean writes a proof file next to itself, so tests/reflection.sh runs a copy of it.
 # TrustProbe.lean shows that the audit finds bad proofs, so its output names `sorryAx`: the gate runs it directly.
 OTHER_LEAN = {"Reflection", "TrustProbe"}
 # The owning Lean test classes run these files and check their output, so they have no job of their own.
-AUDITED = {"RegionReading", "RegionRange", "RegionScalars", "RegionFloatMode", "RegionArith", "RegionFastMath"}
+AUDITED = {
+    "CompleteDomains", "RegionArith", "RegionArithSites", "RegionBehavior", "RegionChoice", "RegionConvert",
+    "RegionFastMath", "RegionFloat", "RegionFloatMatrix", "RegionFloatMemory", "RegionFloatMode", "RegionFloatSites",
+    "RegionFloatVector", "RegionRange", "RegionReading", "RegionScalars", "RegionSets", "RegionTripFact"}
 TARGET_LEAN = {"RegionLoop": 7, "RegionTotal": 7, "RegionComposition": 3, "RegionDiscovery": 5, "RegionDiscoveryGiven": 5}
 
 

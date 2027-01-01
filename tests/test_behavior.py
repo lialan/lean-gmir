@@ -98,6 +98,8 @@ class JointOutputs(unittest.TestCase):
                              capture_output=True, text=True)
         if run.returncode:
             raise AssertionError(f"lean exited with {run.returncode}\n{run.stdout}\n{run.stderr}")
+        if "sorryAx" in run.stdout:
+            raise AssertionError("RegionSets.lean depends on sorryAx")
         cls.rows = re.findall(r"^joint ([01]+)$", run.stdout, re.M)
 
     def test_the_table_has_the_stated_entries(self):

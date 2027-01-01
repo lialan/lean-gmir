@@ -4,7 +4,7 @@ This page is for developers who work on LLVM GlobalISel. It states what each
 answer of `gmir` means, what the answer depends on, and which inputs the tool
 can read. If another page disagrees with this one, this page applies.
 
-- For the status of each generic opcode, see the [opcode matrix](opcode-matrix.md).
+- See [Opcodes](#opcodes) for the support matrix and its limits.
 - For the syntax of each command and input, see the [reference](reference.md).
 
 ## What the tool checks
@@ -951,9 +951,12 @@ between the two machines.
 
 ## Opcodes
 
-The [opcode matrix](opcode-matrix.md) lists each generic opcode and the support
-for each input form. An opcode in the matrix can still give `UNSUPPORTED` if its
-type, its flags or the other instructions are outside the limits on this page.
+Download the `opcode-matrix` artifact from a completed
+[CI run](https://github.com/lialan/lean-gmir/actions/workflows/ci.yml)
+or [generate the matrix locally](https://github.com/lialan/lean-gmir/blob/main/mir-infra/support/README.md#run-it).
+Open `opcode-matrix.md` to see the results for each generic opcode and input form.
+An opcode in the matrix can still give `UNSUPPORTED` if its type, its flags
+or the other instructions are outside the limits on this page.
 
 ### Operations without a bit-exact meaning
 

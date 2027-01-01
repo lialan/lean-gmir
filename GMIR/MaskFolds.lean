@@ -17,21 +17,6 @@ theorem contained {x y : BitVec w} {f g : Facts w}
 theorem disjointXor {x y : BitVec w} (h : x &&& y = 0) : x ^^^ y = x ||| y := by
   wordEq
 
-def maskedPair (w : Nat) (g : Guard) (s t : Op) (name : String)
-    (proof : ∀ e : Env, e.Sound → g.holds e → ∀ x y : BitVec w,
-      e.read w 0 = .val x → e.read w 1 = .val y →
-      s.eval (.val x) (.val y) = t.eval (.val x) (.val y)) : Checked :=
-  let a : Expr w := input 0
-  let b : Expr w := input 1
-  ⟨single [w,w] g (bin s a b) (bin t a b), name, by
-    apply singleProof
-    intro e he hg
-    simp only [a,b,Expr.eval]
-    cases ha : e.read w 0 <;> cases hb : e.read w 1
-    · rw [proof e he hg _ _ ha hb]
-      apply selfRefines
-    all_goals cases s <;> trivial⟩
-
 def disjointFolds (w : Nat) : List Checked :=
   let g := Guard.masks w 0 1 false
   let p := Guard.masks w 1 0 true

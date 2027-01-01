@@ -5,7 +5,7 @@ with the [quick start](../README.md#quick-start). Run all commands from the
 repository root.
 
 - [Supported inputs, verdicts and assumptions](supported.md)
-- [Status of each generic opcode](opcode-matrix.md)
+- [How to get the opcode matrix](supported.md#opcodes)
 - [Rewrite files](#standalone-mir-syntax), [scalar operations](#scalar-operations-and-limits),
   [fixed vectors](#fixed-integer-vectors), [scalable vectors](#scalable-integer-and-pointer-vectors)
   and [legalizer rewrites](#check-a-legalizer-rewrite)
@@ -636,7 +636,7 @@ not verify instruction selection or hardware.
   distinct expression nodes after the driver expands flags and vectors and
   shares equal nodes. Each expression has at most 256 occurrences, and all
   outputs together have 4,096. The closed patterns have their own limits.
-- The [opcode matrix](opcode-matrix.md) lists the opcodes. The integer operations
+- The [opcode matrix](supported.md#opcodes) lists the opcodes. The integer operations
   include saturating arithmetic, high products, funnel shifts and bitfield operations.
   Division needs a [guard or a literal divisor](#guarded-division-and-remainder).
   Count operations require
@@ -1360,7 +1360,8 @@ PYTHONPATH=tests python3 -B -S -m unittest test_worker
 
 The last command exercises the worker of the compiled `gmir`. The opcode inventory covers the 283
 declarations at the LLVM pin. The scalar DAG currently has executable probes
-for 89 of them. The [opcode matrix](opcode-matrix.md) has the support in `gmir`. A probe checks concrete inputs. Registry entries record
+for 89 of them. See [Opcodes](supported.md#opcodes) for the support matrix.
+A probe checks concrete inputs. Registry entries record
 specific proved statements.
 
 [Decode.lean](../GMIR/Decode.lean) validates the DAG. [Main.lean](../Main.lean)

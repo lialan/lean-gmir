@@ -102,9 +102,6 @@ def variableShift {w : Nat} (signed saturate round : Bool) (x y : BitVec w) : Bi
   let result := if n < 0 then shr round (-n).toNat z else z * 2^n.toNat
   if saturate then sat w signed result else BitVec.ofInt w result
 
-def pairAdd (signed : Bool) (x : BitVec 64) : BitVec 64 :=
-  BitVec.ofInt 64 (number signed (x.setWidth 32) + number signed (x.extractLsb' 32 32))
-
 def reduce (signed : Bool) (f : Int → Int → Int) (x : BitVec 128) : BitVec 32 :=
   let lane := fun i => number signed (x.extractLsb' (i*32) 32)
   BitVec.ofInt 32 (f (f (lane 0) (lane 1)) (f (lane 2) (lane 3)))

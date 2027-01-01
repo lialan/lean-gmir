@@ -144,10 +144,6 @@ def fmaRun (env : FPEnv) (f : FPFormat) (x y z n : Nat) : Nat :=
 def fmadRun (env : FPEnv) (f : FPFormat) (x y z n : Nat) : Nat :=
   arithRun env .add f (arithRun env .mul f x y (n % 2 ^ f.coins) % 2 ^ f.width) z (n / 2 ^ f.coins)
 
-def fusedRun (env : FPEnv) : FPFused → FPFormat → Nat → Nat → Nat → Nat → Nat
-  | .fma => fmaRun env
-  | .fmad => fmadRun env
-
 /-- The results of a G_FMA with a NaN operand, or of an invalid one, are the set of LangRef. -/
 theorem fmaRun_nan_iff {env : FPEnv} {f : FPFormat} (h : f ∈ FPFormat.all) {x y z r : Nat}
     (n : (if f.isNaN x || f.isNaN y || f.isNaN z then none else fmaValue env.doubled f x y z) = none) :

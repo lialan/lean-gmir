@@ -44,14 +44,6 @@ def laneBits {w : Nat} : Value w → Nat
   | .val b => b.toNat
   | .poison => 0
 
-/-- A source pick forwarded to output k can copy the corresponding target
-    bits. This is just a witness. The theorem still checks every other use. -/
-def returnBits (k : Nat) : Step Config Obs → Nat
-  | .done o => match o.values[k]? with
-    | some s => laneBits s.value
-    | _ => 0
-  | _ => 0
-
 /-- A wider intermediate keeps more low bits. Forward the entire target
     result to the source site, including those bits and the target choice. -/
 theorem forwardAnyextLane {u v w : Nat} (x : Value u) (y : Value v) (c : BitVec w)

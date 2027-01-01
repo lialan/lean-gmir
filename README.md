@@ -8,7 +8,7 @@ LLVM builds.
 
 - [What lean-gmir supports](docs/supported.md): the meaning of each verdict, the trusted
   parts, the assumptions and the limits
-- [Opcode matrix](docs/opcode-matrix.md): the status of each generic opcode
+- [Opcode support](docs/supported.md#opcodes) and how to get the matrix
 
 [Project website](https://alanli.org/lean-gmir/) · [Proving equivalence across a compiler diff](https://alanli.org/lean-gmir/framework.html)
 
@@ -280,8 +280,8 @@ For AMDGPU, [`IntrinsicsAMDGPU.td`][intrinsics] declares the signatures.
 
 ### Generic MIR coverage
 
-The [opcode matrix](docs/opcode-matrix.md) lists the generic opcodes of the pinned LLVM and
-the support in the current `gmir`.
+The [opcode matrix](docs/supported.md#opcodes) shows which input forms
+`gmir` supports for each generic opcode at the LLVM pin.
 
 ### Historical compiler samples and Lean checks
 

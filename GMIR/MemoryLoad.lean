@@ -21,7 +21,7 @@ instruction writes the registers, and a store to the same address does not chang
 -/
 
 namespace GMIR
-open Lean RegionCore
+open RegionCore
 
 /-! ## Extending loads -/
 
@@ -232,10 +232,6 @@ def statesBlocks : List MemoryBlock → List (List (MemoryEffect × Nat)) → Bo
 
 /-- The accesses of each block are the listed ones. -/
 def MemoryProgram.states (p : MemoryProgram) (l : List (List (MemoryEffect × Nat))) : Bool := statesBlocks p.blocks l
-
-/-- The listed effects for the report, without the added registers. -/
-def statedJson (l : List (List (MemoryEffect × Nat))) : Json :=
-  toJson (l.map fun b => b.map fun x => x.1.json)
 
 /-! ## Facts of the new side -/
 
