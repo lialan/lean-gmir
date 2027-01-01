@@ -4354,11 +4354,12 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
 }
 
 // The smallest size of an object for a counterexample: it contains both ends of
-// each sum with `inbounds`, and the accesses of the old side.
+// each sum with `inbounds`, and the accesses of the old side. With `Blocks`, it
+// also contains the aligned block of each old load.
 static uint64_t
 neededObject(const std::array<ExpandedPair::ObjectRows, 2> &Sides, unsigned Old,
-             unsigned Width) {
-  auto Ranges = Sides[Old].Accesses;
+             unsigned Width, bool Blocks) {
+  auto Ranges = Blocks ? Sides[Old].Blocks : Sides[Old].Accesses;
   for (const auto &Side : Sides)
     Ranges.insert(Ranges.end(), Side.Ends.begin(), Side.Ends.end());
   int64_t First = INT64_MAX, Last = INT64_MIN;
@@ -4417,13 +4418,14 @@ static bool stateObject(O &Binding, const ExpandedPair &Expanded) {
       List->push_back(std::move(Registers));
     }
   }
+  bool Blocks = bool(Binding.get("alignedBlocks"));
   Binding["object"] =
       O{{"root", *Root},
         {"width", *Width},
         {"inbounds", std::move(InBounds)},
         {"kept", std::move(Kept)},
-        {"needs", A{neededObject(*Expanded.Object, 0, *Width),
-                    neededObject(*Expanded.Object, 1, *Width)}}};
+        {"needs", A{neededObject(*Expanded.Object, 0, *Width, Blocks),
+                    neededObject(*Expanded.Object, 1, *Width, Blocks)}}};
   return true;
 }
 

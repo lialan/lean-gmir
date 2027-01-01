@@ -144,6 +144,9 @@ OBJECTS = {
     "in_far": (WHOLE, far(5000, "%a", "%b"), R, R),
     "in_far_right": (WHOLE, far(5000), N, P),
     "in_too_far": (WHOLE, far(20000, "%a", "%b"), N, N),
+    # The old load ends after 16383 bytes, and its aligned block after 16384 bytes.
+    "in_far_block": ([*at(16380, "e"), load("r", "s24", base="%e", align=4, **SHORT)],
+                     [*at(16380, "e"), load("a", "s16", base="%e", align=4, **SHORT), *at(16382, flags="inbounds "), HIGH, *join()], N, N),
     # The object of a counterexample contains the aligned block of the old load.
     "in_block": (SHORTER, [LOW, *at(2, flags=IN), HIGH, *join()[:2], *MASKED], N, P),
     "in_extended": (SMALL, [load("a", "s16", **SHORT), *at(2, flags=IN), load("b", "s8", base="%q"), *join()], P, None),
@@ -237,8 +240,8 @@ def check(target, report):
             assert "G_PTR_ADD with inbounds" in row["reason"] and "16384" not in row["reason"], row
         if name in ("extended_wrong", "in_extended_wrong", "block_extended"):
             assert "undefined high bits" in row["reason"], row
-        if name == "in_too_far":
-            assert all("less than 16384 bytes" in side["reason"] and "need 20000 bytes" in side["reason"] for side in (row, row["reverse"])), row
+        for size in {"in_too_far": (20000,), "in_far_block": (16384,)}.get(name, ()):
+            assert all("less than 16384 bytes" in side["reason"] and f"need {size} bytes" in side["reason"] for side in (row, row["reverse"])), row
 
 
 if __name__ == "__main__" and sys.argv[1] == "prove":

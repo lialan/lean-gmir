@@ -232,11 +232,12 @@ struct ExpandedPair {
   // The divided form with `inbounds`, for each side: the instruction that
   // defines the pointer, the sums with `inbounds`, and the sums with a flag.
   // `Ends` and `Accesses` have ranges that the object contains if the side has
-  // no undefined behavior: the offset from the pointer and the size.
+  // no undefined behavior: the offset from the pointer and the size. `Blocks`
+  // has the accesses with their aligned blocks, for AMDGPU.
   struct ObjectRows {
     unsigned Root;
     std::vector<unsigned> InBounds, Kept;
-    std::vector<std::pair<uint64_t, uint64_t>> Ends, Accesses;
+    std::vector<std::pair<uint64_t, uint64_t>> Ends, Accesses, Blocks;
   };
   std::optional<std::array<ObjectRows, 2>> Object;
 };

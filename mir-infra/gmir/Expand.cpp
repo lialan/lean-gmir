@@ -3090,6 +3090,8 @@ struct PlainAccess {
   bool Store;
   uint64_t Bytes, Offset;
   unsigned Root;
+  // The size with the aligned block that AMDGPU code can read.
+  uint64_t Block;
 };
 
 namespace {
@@ -3160,6 +3162,18 @@ public:
 };
 } // namespace
 
+// The same size as MemoryEffect.block (GMIR/MemoryRefute.lean). Only the text
+// of a reason uses it. The kernel uses the Lean definition.
+static uint64_t alignedBlock(uint64_t Bytes, const O &Mem) {
+  unsigned Space = num(Mem, "addressSpace");
+  bool Wide = Space == 1 || Space == 4;
+  uint64_t Align, Block = Wide && Bytes <= 2 ? 4 : PowerOf2Ceil(Bytes);
+  if (Bytes >= (Wide ? 64 : 16) || (Bytes == 12 && !Wide) ||
+      StringRef(str(Mem, "align")).getAsInteger(10, Align) || Block > Align)
+    return Bytes;
+  return Block;
+}
+
 static std::optional<std::vector<PlainAccess>> plainAccesses(const O &Facts) {
   const auto &Rows = array(Facts, "mi");
   PlainAddresses Addresses(Facts);
@@ -3170,7 +3184,7 @@ static std::optional<std::vector<PlainAccess>> plainAccesses(const O &Facts) {
       continue;
     auto Name = str(MI, "mnemonic");
     auto Reg = PlainAddresses::source(MI, 1);
-    PlainAccess Access{Name == "G_STORE", 0, 0, 0};
+    PlainAccess Access{Name == "G_STORE", 0, 0, 0, 0};
     if ((!Access.Store && !isPlainLoad(Name)) || !Reg ||
         array(MI, "memory").size() != 1 ||
         obj(array(MI, "memory")[0])
@@ -3178,6 +3192,9 @@ static std::optional<std::vector<PlainAccess>> plainAccesses(const O &Facts) {
             .value_or("")
             .getAsInteger(10, Access.Bytes))
       return std::nullopt;
+    Access.Block =
+        Access.Store ? Access.Bytes
+                     : alignedBlock(Access.Bytes, obj(array(MI, "memory")[0]));
     std::tie(Access.Root, Access.Offset) = Addresses.place(*Reg);
     Result.push_back(Access);
   }
@@ -3192,7 +3209,7 @@ static std::optional<ExpandedPair::ObjectRows> takeInBounds(O &Facts,
   auto Define = Addresses.definition(Root);
   if (!Define)
     return std::nullopt;
-  ExpandedPair::ObjectRows Result{*Define, {}, {}, {}, {}};
+  ExpandedPair::ObjectRows Result{*Define, {}, {}, {}, {}, {}};
   for (auto [I, Row] : llvm::enumerate(*Facts.getArray("mi"))) {
     auto &MI = *Row.getAsObject();
     if (str(MI, "mnemonic") != "G_PTR_ADD" || !num(MI, "flags"))
@@ -3268,7 +3285,9 @@ std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
       if (!Rows)
         return std::nullopt;
       for (const auto &Access : *Sides[Side])
-        Rows->Accesses.emplace_back(Access.Offset, Access.Bytes);
+        for (auto [Ranges, Bytes] : {std::pair(&Rows->Accesses, Access.Bytes),
+                                     std::pair(&Rows->Blocks, Access.Block)})
+          Ranges->emplace_back(Access.Offset, Bytes);
       (*Result.Object)[Side] = std::move(*Rows);
     }
   }
