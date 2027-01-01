@@ -91,13 +91,57 @@ static std::string printedProblem(StringRef Response, bool Ends, bool Cycles,
   return {};
 }
 
+// Bound the total text retained by the batch. A miss always runs Lean.
+void RunProofs::remember(ProofRun::ClaimKey Key, StringRef Response) {
+  size_t Size = std::get<3>(Key).size() + Response.size();
+  if (Size <= Remaining &&
+      Pending.try_emplace(std::move(Key), Response.str()).second)
+    Remaining -= Size;
+}
+
+// Return only this worker's new proofs in its private reply.
+A RunProofs::workerProofs() const {
+  A Results;
+  for (const auto &[Key, Response] : Pending) {
+    const auto &[Model, Total, Seconds, Source] = Key;
+    Results.push_back(A{Model, Total, Seconds, Source, Response});
+  }
+  return Results;
+}
+
+void RunProofs::collect(const A &Proofs) {
+  for (const auto &Proof : Proofs) {
+    const auto &Fields = arr(Proof);
+    remember({Fields[0].getAsString()->str(), *Fields[1].getAsBoolean(),
+              integer(Fields[2]), Fields[3].getAsString()->str()},
+             *Fields[4].getAsString());
+  }
+}
+
 namespace {
 struct PassRun : ProofRun {
   ModuleCache &Modules;
   StringRef Manifest;
+  RunProofs *Proofs;
   PassRun(CommandChecks &State, Options &Opt, Evidence &Files,
-          ModuleCache &Modules, StringRef Manifest)
-      : ProofRun(State, Opt, Files), Modules(Modules), Manifest(Manifest) {}
+          ModuleCache &Modules, StringRef Manifest, RunProofs *Proofs)
+      : ProofRun(State, Opt, Files), Modules(Modules), Manifest(Manifest),
+        Proofs(Proofs) {}
+
+  KernelResult checkProof(std::string &Claim, std::string &Response,
+                          std::string &Search, bool Total, unsigned Seconds) {
+    auto Key = claimKey(Claim, Total, Seconds);
+    auto It = Proofs->Completed.find(Key);
+    if (It != Proofs->Completed.end()) {
+      Response = It->second;
+      Unfinished.clear();
+      return KernelResult::Checked;
+    }
+    auto Result = solve(Claim, Response, Search, Total, Seconds);
+    if (Result == KernelResult::Checked && Claim == std::get<3>(Key))
+      Proofs->remember(std::move(Key), Response);
+    return Result;
+  }
 
   std::string Function;
   // The facts of the current pair.
@@ -439,7 +483,9 @@ struct PassRun : ProofRun {
         continue;
       std::string response, Search;
       auto Result = recorded ? replayClaim(Claim, response, Total, Seconds)
-                             : solve(Claim, response, Search, Total, Seconds);
+                    : Proofs && !Negative
+                        ? checkProof(Claim, response, Search, Total, Seconds)
+                        : solve(Claim, response, Search, Total, Seconds);
       if (Result != KernelResult::Checked) {
         TimedOut |=
             addFailure(Failures, Deferred, Step, Short, Result, response);
@@ -875,6 +921,8 @@ struct PassRun : ProofRun {
     auto Collect = [&] {
       auto Worker = finishWorker("function worker stopped");
       auto Reply = Files.readAnswer(o, Worker);
+      if (Proofs)
+        Proofs->collect(array(Reply, "proofs"));
       for (const auto &Entry : object(Reply, "locals"))
         localClaims.emplace(Entry.first.str(), obj(Entry.second));
       Record(Worker.Name, std::move(*Reply.getObject("row")));
@@ -998,6 +1046,8 @@ struct PassRun : ProofRun {
           Jobs = 1;
         } else {
           Files.expected.clear();
+          if (Proofs)
+            Proofs->Pending.clear();
           InWorker = true;
           o.tmp = Dir;
         }
@@ -1375,7 +1425,8 @@ struct PassRun : ProofRun {
         interfacePremises(row, status, InterfaceSpec, InterfaceLines);
       row["status"] = status;
       if (InWorker)
-        Files.sendAnswer(o, std::move(row), std::move(NewClaims));
+        Files.sendAnswer(o, std::move(row), std::move(NewClaims),
+                         Proofs ? Proofs->workerProofs() : A{});
       Record(fn, std::move(row));
     }
     Drain();
@@ -1456,9 +1507,12 @@ struct PassRun : ProofRun {
 } // namespace
 
 V runOne(CommandChecks &State, Options &Opt, Evidence &Files,
-         ModuleCache &Modules, StringRef Manifest) {
+         ModuleCache &Modules, StringRef Manifest, RunProofs *Proofs) {
   Evidence RunFiles;
-  auto Result = PassRun(State, Opt, RunFiles, Modules, Manifest).runOne();
+  auto Result =
+      PassRun(State, Opt, RunFiles, Modules, Manifest, Proofs).runOne();
+  if (Proofs)
+    Proofs->Completed.merge(Proofs->Pending);
   Files.expected.merge(RunFiles.expected);
   return Result;
 }

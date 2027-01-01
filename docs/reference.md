@@ -1167,8 +1167,18 @@ If two commands need the same check at the same time, the second one waits for t
 | Setting | Effect |
 | --- | --- |
 | `--check-library` | Make the real checks, also if there is a stored success. A new success is stored. |
-| `--no-cache` | Make the real checks. Do not read or write the store. Also give each proof and each counterexample to Lean again in [the replay of a new certificate](#certificates-of-rewrite-files). |
+| `--no-cache` | Make the real checks. Do not read or write the store. Check repeated proofs again across RUN lines. Also give each proof and each counterexample to Lean again in [the replay of a new certificate](#certificates-of-rewrite-files). |
 | `GMIR_LIBRARY_STORE=0` in the environment | Make the real checks. Do not read or write the store. |
+
+### Repeated proofs in a batch
+
+When several RUN lines produce the same Lean claim, a later run can reuse a successful proof
+from a completed run in the same batch. The full claim text, model, check mode and time limit
+must match. Each run still writes its own evidence. Failed attempts and counterexample searches
+are never reused across runs. The batch keeps up to 16 MiB of claim and response text in memory.
+
+Use `--no-cache` to repeat the checks. Strict replay always checks each run independently.
+`GMIR_LIBRARY_STORE=0` only disables the library store.
 
 ### Certificates of rewrite files
 

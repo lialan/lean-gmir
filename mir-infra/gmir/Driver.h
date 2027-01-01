@@ -21,8 +21,8 @@ std::vector<OfflineInput> offlineInputs(StringRef Manifest,
 struct Options {
   fs::path bin, root, out, tmp, source, other;
   fs::path Interface, Delta, BaseLLC, HeadLLC, TranslationSource, PRTools;
-  // Turns off the library store, and the reuse of an accepted proof or
-  // counterexample in the replay of a new certificate. The claims about the
+  // Disable the library store, proof reuse across runs, and reuse in the
+  // replay of a new certificate. The claims about the
   // facts of a rewrite do not change, see PremiseClaims.
   bool NoCache = false;
   unsigned PR = 0;
@@ -47,6 +47,7 @@ struct Options {
   bool Total = false;
   bool forward = false, replay = false, diffOnly = false, strict = false;
 };
+int runBatch(Options &Opt, std::vector<unsigned> Numbers);
 std::string hexBits(const APInt &Bits);
 [[noreturn]] void unsupportedRewrite(StringRef Reason);
 O inspectRewrite(const Options &Opt, StringRef Rewrite, StringRef Inputs);

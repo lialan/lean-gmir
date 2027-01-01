@@ -21,7 +21,8 @@ void checkInterfaceTarget(const O &Saved);
 // Workers inherit the inventory and clear their copy before producing files.
 struct Evidence {
   Inventory expected;
-  [[noreturn]] void sendAnswer(const Options &Opt, O Row, O Locals = {});
+  [[noreturn]] void sendAnswer(const Options &Opt, O Row, O Locals = {},
+                               A Proofs = {});
   O readAnswer(const Options &Opt, const WorkerResult &Worker);
   void artifact(const Options &o, const std::string &name, StringRef content);
 };

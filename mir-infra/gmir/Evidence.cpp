@@ -25,12 +25,14 @@ Inventory inventory(const fs::path &root) {
 }
 // A worker writes its own evidence. The parent still checks the complete
 // inventory, including artifacts that were only read during strict replay.
-[[noreturn]] void Evidence::sendAnswer(const Options &Opt, O Row, O Locals) {
+[[noreturn]] void Evidence::sendAnswer(const Options &Opt, O Row, O Locals,
+                                       A Proofs) {
   A Files;
   for (const auto &Path : expected)
     Files.push_back(Path.filename().string());
   save(Opt.tmp / "answer", bytes(O{{"row", std::move(Row)},
                                    {"files", std::move(Files)},
+                                   {"proofs", std::move(Proofs)},
                                    {"locals", std::move(Locals)}}));
   ::_exit(0);
 }
