@@ -10,7 +10,7 @@
    "requires integer LLT and modeled bank": "c15_each_use c15_operand_copy c15_undef_return c15_undef_return_back c15_undef_returns_apart c15_use_frozen c15_use_frozen_back c15_use_twice c15_use_twice_back",
    "requires single-block effect-free SSA": "c15_use_one_instruction d03_implicit_sum",
    "unresolved effect": "c03_correlated c03_shared c04_independent_back c04_two_choices_back c12_uses c12_uses_back c14_freeze",
-   "unsupported control or effect": "c05_branches c05_branches_back c05_changed c05_split c06_before_the_loop c06_each_iteration c06_each_undefined c06_sunk c06_use_sunk c17_changed c17_multi_block"
+   "unsupported control or effect": "c05_branches c05_branches_back c05_changed c06_before_the_loop c06_each_iteration c06_each_undefined c06_sunk c06_use_sunk c17_changed c17_multi_block"
   }
  },
  "test_flags.Production": {
