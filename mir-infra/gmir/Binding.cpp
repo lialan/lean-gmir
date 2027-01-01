@@ -1566,10 +1566,13 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
     return Binding;
   auto &Result = *Binding.getAsObject();
   auto Name = *Opaque->Operations.front().getAsString();
+  // The claim of this tier is about each entry state. So do not permit a
+  // proof that needs defined live-in registers.
+  Result.erase("entryPolicy");
   bool Special = false;
   for (const auto *Key :
        {"wave", "frexp", "sourceNumberChoices", "reverseDag", "workitemX",
-        "ldsSize", "entryPolicy", "memory", "ranged"})
+        "ldsSize", "memory", "ranged"})
     Special |= Result.get(Key) != nullptr;
   if (Special ||
       !(Found == "Rule" || (Found == "Choice" && isFPChoiceProgram(Result))))
