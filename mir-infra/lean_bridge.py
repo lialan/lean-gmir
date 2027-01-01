@@ -54,8 +54,10 @@ def wait_for_exit(child, limit):
     return child.wait(timeout=max(0, deadline - time.monotonic()))
 
 
-def invoke(cmd, limit):
-    child = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, start_new_session=True)
+def invoke(cmd, limit, directory):
+    # Lean writes the input of the solver to TMPDIR. At the limit it cannot remove the file, so the directory is private.
+    child = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, start_new_session=True,
+                             env=dict(os.environ, TMPDIR=directory))
     try:
         return wait_for_exit(child, limit)
     except subprocess.TimeoutExpired:
@@ -69,7 +71,8 @@ def invoke(cmd, limit):
 def run():
     if sys.argv[1:] == ["solver"]:
         return solver()
-    with tempfile.TemporaryDirectory(prefix="lean-gmir-") as directory:
+    # A file that stays must not change the status of the run.
+    with tempfile.TemporaryDirectory(prefix="lean-gmir-", ignore_cleanup_errors=True) as directory:
         if sys.argv[1:2] == ["kernel"] and len(sys.argv) in (2, 3):
             path = Path(directory) / "Claim.lean"
             source = sys.stdin.buffer.read(262145)
@@ -92,7 +95,7 @@ def run():
         else:
             return 2
         try:
-            status = invoke(cmd, limit)
+            status = invoke(cmd, limit, directory)
         except OSError as error:
             return not_started(cmd[0], error.strerror)
         # A shell gives these two if it cannot start a program. LLVM would report them for Python.

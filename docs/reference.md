@@ -1042,6 +1042,9 @@ store, before the driver distributes independent functions or rewrites among wor
 do not make the two checks and do not use the store. Each distinct rewrite in a batch is checked
 once. Results follow input order, including repeated files. Set `GMIR_JOBS` to a number from 1 to 4
 to choose the worker limit. The default is up to four workers.
+With N workers, up to N Lean processes run at the same time. This is also true for a comparison with `--interface`
+and no entry fact. Each process then has less computing time in its `--lean-seconds`, so a claim near this limit can
+become `TIMEOUT` where a serial run has an answer.
 Use `GMIR_JOBS=1` for serial imports and checks, for example when running many commands at once.
 A comparison with `--interface` checks its functions serially if the interface file has at least one entry fact
 (a `pre` line), because these functions share the check of the facts and the file `premises.lean`.
