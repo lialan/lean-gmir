@@ -363,6 +363,23 @@ BANKED_OPEN = {
 }
 
 
+def number(load, *lines):
+    """A load whose address in address space 6 comes from the number %d."""
+    return lambda ty, w: ["%i:_(s32) = COPY $vgpr0", *lines, "%n:_(p6) = G_INTTOPTR %d(s32)", *load(ty, w)]
+
+
+def both_numbers(*lines):
+    return 6, 32, number(short(pointer="n"), *lines), number(joined(pointer="n"), *lines)
+
+
+# The address needs a fact that the model of this load does not have. The two normal functions in the same file keep their verdicts.
+SHORT_CONTEXT = {
+    "load_workitem": both_numbers("%d:_(s32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.x)"),
+    "load_lane": both_numbers("%d:_(s32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), %i(s32)"),
+    "load_undefined": both_numbers("%u:_(s32) = G_IMPLICIT_DEF", "%d:_(s32) = G_FREEZE %u"),
+}
+
+
 OPEN = {
     "cast_p3_to_p5": (3, 32, other_space("%z:_(p5) = G_ADDRSPACE_CAST %x(p3)"), "unsupported pointer use"),
     "store_p3_to_p5": (3, 32, store("integer"), "unresolved effect"),
@@ -469,6 +486,12 @@ if sys.argv[1] == "prove":
         assert (row["status"], row["reason"]) == ("UNSUPPORTED", BANKED_OPEN[name][-1]), (name, row)
     row = diff(SHORT_END, Path("spaces-short-end"), 5, WAVE32, HIGH)["load_end"]
     assert (row["status"], row["reason"]) == ("UNKNOWN", "kernel did not discharge the complete claim"), row
+    normal = {"load_p6": SHORT["load_p6"], "load_high_bits": SHORT_WRONG["load_high_bits"]}
+    rows = diff({**SHORT_CONTEXT, **normal}, Path("spaces-short-context"), 4, WAVE32, HIGH)
+    assert (rows["load_p6"]["status"], rows["load_high_bits"]["status"]) == ("PROVED", "REFUTED"), rows
+    for name in SHORT_CONTEXT:
+        status, reason = rows[name]["status"], rows[name]["reason"]
+        assert status == "UNSUPPORTED" and reason.endswith(" together with a load from address space 6"), (name, rows[name])
     for name, row in diff(MIXED, Path("spaces-mixed"), 3, WAVE32).items():
         space = MIXED[name][0]
         assert (row["status"], row["reason"]) == ("UNSUPPORTED", f"address spaces 0 and {space} can name the same memory"), (name, row)

@@ -3084,6 +3084,7 @@ std::optional<ExpandedPair> expandShortPointers(const Pair &P,
     auto Steps = E.finish();
     // The address is a computed value.
     Steps["straightMemory"] = true;
+    Steps["straightCause"] = "a load from address space 6";
     (*Endpoint.getAsObject())["facts"] = std::move(Steps);
   }
   Result.Analysis = O{{"context", A{}},

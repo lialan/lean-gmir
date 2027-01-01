@@ -682,6 +682,9 @@ These limits also apply:
   After the bank selection, the address of the load can be in an SGPR or a VGPR, and the
   result must be in a VGPR. The bank rule refuses a `G_PTRTOINT` with an SGPR result, so the
   form that the legalizer makes is `UNSUPPORTED` if its address is in an SGPR.
+  A function with such a load and a workitem number, an intrinsic that reads another lane,
+  `G_IMPLICIT_DEF`, `G_FREEZE` or `G_ANYEXT` is also `UNSUPPORTED`. The reason names the
+  operation and ends with `together with a load from address space 6`.
 - **Flat memory with local or private memory.** A flat pointer (address space 0) can
   name the same byte as a local (3) or private (5) pointer. The model has no
   statement about such an alias. If the two functions together access address space
