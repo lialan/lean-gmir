@@ -68,6 +68,7 @@ inline llvm::json::Value amdgpuFacts(const llvm::MachineFunction &MF) {
       {"workitemX", std::move(Preload)},
       {"workitemIDs", std::move(WorkitemIDs)},
       {"waveSize", ST.getWavefrontSize()},
+      {"constant32High", Info->get32BitAddressHighBits()},
       {"wholeWave", Info->isWholeWaveFunction()},
       {"initWholeWave", Info->hasInitWholeWave()},
       {"ldsSize", Info->getLDSSize()},

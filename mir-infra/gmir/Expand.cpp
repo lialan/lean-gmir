@@ -71,7 +71,8 @@ bool isBlock(StringRef Op) {
 }
 
 static bool isAtomicUpdate(StringRef Op) {
-  return Op.starts_with("G_ATOMICRMW_") || Op.starts_with("G_ATOMIC_CMPXCHG");
+  return Op.starts_with("G_ATOMICRMW_") || Op.starts_with("G_ATOMIC_CMPXCHG") ||
+         Op == "G_AMDGPU_ATOMIC_CMPXCHG";
 }
 static bool isAtomic(const O &MI) {
   return isAtomicUpdate(str(MI, "mnemonic")) ||
@@ -2441,11 +2442,26 @@ struct Expander {
   // of one thread. A failed cmpxchg writes the old value again, which is the
   // same memory. IRTranslator drops `weak`, and the opcode has no place for it.
   // So the comparison is exact: LangRef, "If the cmpxchg operation is strong".
+  // G_AMDGPU_ATOMIC_CMPXCHG has the same meaning. Its last operand is a vector
+  // with the new value in lane 0 and the compared value in lane 1:
+  // AMDGPULegalizerInfo::legalizeAtomicCmpXChg and SIInstructions.td.
   bool atomic(const O &MI) {
     StringRef Op = *MI.getString("mnemonic");
-    bool Exchange = Op.starts_with("G_ATOMIC_CMPXCHG");
+    bool Packed = Op == "G_AMDGPU_ATOMIC_CMPXCHG";
+    bool Exchange = Packed || Op.starts_with("G_ATOMIC_CMPXCHG");
     unsigned Defs = Op == "G_ATOMIC_CMPXCHG_WITH_SUCCESS" ? 2 : 1;
     auto Regs = registers(MI, Defs);
+    if (Packed && Regs && Regs->size() == 3) {
+      auto Lanes = integerShape(type(Regs->back()), 128);
+      if (Lanes.Count != 2 || Lanes.Width != bits(type(Regs->front())) ||
+          Types.at(Regs->back()).getObject("pointer"))
+        return fail("unsupported operands");
+      unsigned New = clone(Regs->front()), Expected = clone(Regs->front());
+      emit(TargetOpcode::G_UNMERGE_VALUES, "G_UNMERGE_VALUES", 0,
+           {New, Expected}, Regs->back());
+      Regs->back() = Expected;
+      Regs->push_back(New);
+    }
     if (!Regs || Regs->size() != Defs + (Exchange ? 3 : 2))
       return fail("unsupported operands");
     auto Mem =
@@ -3803,6 +3819,216 @@ std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
                       {"ports", A{}},
                       {"regions", A{}},
                       {"gaps", A(array(Analysis, "gaps"))}};
+  return Result;
+}
+
+// A pointer in address space 6 has the low 32 bits of an address in address
+// space 4. The function gives the high bits. AMDGPULegalizerInfo::legalizeLoad
+// changes a load through such a pointer to a load through the cast of the
+// pointer, and AMDGPULegalizerInfo::legalizeAddrSpaceCast joins the two parts.
+// This expansion does the same with both sides, so the Lean program has the
+// complete address and no access in address space 6.
+// AMDGPUAS has no memory of its own for address space 6: addrspacesMayAlias
+// gives it the same aliases as address space 4.
+namespace {
+class ShortPointers {
+  static constexpr unsigned Short = 6, Constant = 4;
+  Expander &E;
+  unsigned High;
+
+  std::optional<unsigned> space(unsigned Reg) const {
+    const auto *Pointer = E.Types.at(Reg).getObject("pointer");
+    if (!Pointer || Pointer->get("lanes"))
+      return std::nullopt;
+    return num(*Pointer, "addressSpace");
+  }
+  // The instruction that defines the register, and its registers.
+  std::optional<std::pair<const O *, std::vector<unsigned>>>
+  definition(unsigned Reg) const {
+    const auto &Defs = array(E.Types.at(Reg), "defs");
+    if (Defs.size() != 1)
+      return std::nullopt;
+    const auto &MI =
+        obj(array(E.Facts, "mi")[integer(arr(Defs.front()).front())]);
+    auto Regs = E.registers(MI, 1);
+    if (!Regs || Regs->size() < 2)
+      return std::nullopt;
+    return std::pair(&MI, std::move(*Regs));
+  }
+  // Is the address the cast of a pointer in address space 6, or a sum of it?
+  // After legalizeLoad the memory operand still has address space 6, and
+  // instruction selection takes the address of such an access as uniform.
+  bool isCast(unsigned Reg) const {
+    while (auto Def = definition(Reg)) {
+      auto Op = str(*Def->first, "mnemonic");
+      unsigned Source = Def->second[1];
+      if (Op == "G_PTRTOINT" || Op == "G_ADDRSPACE_CAST")
+        return space(Source) == Short;
+      if (Op != "COPY" && Op != "G_PTR_ADD" && Op != "G_INTTOPTR" &&
+          Op != "G_ZEXT" && Op != "G_MERGE_VALUES")
+        return false;
+      Reg = Source;
+    }
+    return false;
+  }
+  unsigned complete(unsigned Reg) {
+    unsigned Address = E.value("i64");
+    if (High)
+      E.emit(TargetOpcode::G_MERGE_VALUES, "G_MERGE_VALUES", 0, Address,
+             {Reg, E.literal(APInt(32, High))});
+    else
+      E.emit(TargetOpcode::G_ZEXT, "G_ZEXT", 0, Address, Reg);
+    return Address;
+  }
+  // The pointer in address space 4 with the facts of LLVM.
+  unsigned pointer() {
+    unsigned Reg = E.value("p4");
+    E.Types.at(Reg)["pointer"] = O{{"addressSpace", Constant},
+                                   {"width", 64},
+                                   {"layoutWidth", 64},
+                                   {"indexWidth", 64},
+                                   {"integral", true}};
+    return Reg;
+  }
+  bool load(O MI) {
+    auto Regs = E.registers(MI, 1);
+    if (!Regs || Regs->size() != 2 || array(MI, "memory").size() != 1)
+      return false;
+    unsigned Address = (*Regs)[1];
+    auto &Mem = *MI.getArray("memory")->front().getAsObject();
+    if (num(Mem, "addressSpace") != Short ||
+        num(Mem, "flags") != MachineMemOperand::MOLoad || num(Mem, "success"))
+      return false;
+    Mem["addressSpace"] = Constant;
+    if (space(Address) == Short) {
+      // No object goes around the end of its address space. An aligned access
+      // of its own size does not reach the end.
+      unsigned Bytes, Align;
+      if (Mem.getString("bytes").value_or("").getAsInteger(10, Bytes) ||
+          Mem.getString("align").value_or("").getAsInteger(10, Align) ||
+          !Bytes || !Align)
+        return false;
+      if (Align % Bytes) {
+        E.emit(TargetOpcode::COPY, "address space 6:ranges", 0, {}, Address);
+        auto &Row = *E.Rows.back().getAsObject();
+        Row["ranges"] = O{{"size", Bytes}, {"overlap", false}, {"wrap", true}};
+        Row["shortPointer"] = true;
+      }
+      unsigned Full = pointer();
+      E.emit(TargetOpcode::G_INTTOPTR, "G_INTTOPTR", 0, Full,
+             complete(Address));
+      (*(*MI.getArray("operands"))[1].getAsObject())["vreg"] = Full;
+    } else if (space(Address) != Constant || !isCast(Address)) {
+      return false;
+    }
+    E.push(std::move(MI));
+    return true;
+  }
+
+public:
+  ShortPointers(Expander &E, unsigned High) : E(E), High(High) {}
+
+  static bool isAccess(const O &MI) {
+    return llvm::any_of(array(MI, "memory"), [](const V &Mem) {
+      return num(obj(Mem), "addressSpace") == Short;
+    });
+  }
+  bool row(const O &MI) {
+    if (isAccess(MI))
+      return isPlainLoad(str(MI, "mnemonic")) && load(MI);
+    bool Uses = false;
+    for (const auto &Arg : array(MI, "operands"))
+      if (auto Reg = obj(Arg).getInteger("vreg"))
+        Uses |= space(*Reg) == Short;
+    if (!Uses) {
+      E.push(MI);
+      return true;
+    }
+    auto Op = str(MI, "mnemonic");
+    if (Op == "COPY" && array(MI, "operands").size() == 2 &&
+        !obj(array(MI, "operands")[0]).get("phys")) {
+      E.push(MI);
+      return true;
+    }
+    auto Regs = E.registers(MI, 1);
+    unsigned Flags = num(MI, "flags");
+    if (!Regs || Regs->size() < 2)
+      return false;
+    unsigned Dst = (*Regs)[0], Source = (*Regs)[1];
+    auto IsWord = [&](unsigned Reg) {
+      return space(Reg) == Short ||
+             (!space(Reg) && Expander::bits(E.type(Reg)) == 32);
+    };
+    if (Op == "G_PTR_ADD" && Regs->size() == 3 && IsWord(Dst) &&
+        IsWord(Source) && IsWord((*Regs)[2]) &&
+        !(Flags & ~unsigned(MachineInstr::NoUWrap))) {
+      E.emit(TargetOpcode::G_ADD, "G_ADD", Flags, Dst, {Source, (*Regs)[2]});
+      return true;
+    }
+    if (Flags || Regs->size() != 2)
+      return false;
+    if ((Op == "G_PTRTOINT" || Op == "G_INTTOPTR") && IsWord(Dst) &&
+        IsWord(Source)) {
+      E.emit(TargetOpcode::COPY, "COPY", 0, Dst, Source);
+      return true;
+    }
+    if (Op == "G_ADDRSPACE_CAST" && space(Source) == Short &&
+        space(Dst) == Constant) {
+      E.emit(TargetOpcode::G_INTTOPTR, "G_INTTOPTR", 0, Dst, complete(Source));
+      return true;
+    }
+    return false;
+  }
+  // The pointers are integers in the expanded function.
+  void finish() {
+    for (auto &[Reg, Info] : E.Types)
+      if (space(Reg) == Short) {
+        Info["llt"] = "i32";
+        Info.erase("pointer");
+      }
+  }
+};
+} // namespace
+
+std::optional<ExpandedPair> expandShortPointers(const Pair &P,
+                                                const O &Analysis) {
+  const V *Endpoints[] = {&P.old, &P.now};
+  if (llvm::none_of(Endpoints, [](const V *Endpoint) {
+        return llvm::any_of(
+            array(object(obj(*Endpoint), "facts"), "mi"),
+            [](const V &Row) { return ShortPointers::isAccess(obj(Row)); });
+      }))
+    return std::nullopt;
+  ExpandedPair Result{P, {}, {}, {}, {}, {}};
+  A Gaps;
+  for (unsigned Side : {0u, 1u}) {
+    const auto &Facts = object(obj(*Endpoints[Side]), "facts");
+    const auto *GPU = Facts.getObject("amdgpu");
+    if (snapshotVersion(Facts) < 22 || !GPU || Facts.get("interface") ||
+        !flag(Facts, "ssa") || array(Facts, "blocks").size() != 1)
+      return std::nullopt;
+    Expander E(Facts);
+    ShortPointers Pointers(E, num(*GPU, "constant32High"));
+    for (const auto &Row : array(Facts, "mi")) {
+      E.Moved[E.Current] = E.Rows.size();
+      if (!Pointers.row(obj(Row)))
+        return std::nullopt;
+      ++E.Current;
+    }
+    Pointers.finish();
+    moveGaps(Analysis, E, Side, Gaps);
+    Result.Origin[Side] = E.Origin;
+    V &Endpoint = Side ? Result.Pairing.now : Result.Pairing.old;
+    auto Steps = E.finish();
+    // The address is a computed value.
+    Steps["straightMemory"] = true;
+    (*Endpoint.getAsObject())["facts"] = std::move(Steps);
+  }
+  Result.Analysis = O{{"context", A{}},
+                      {"joints", A{}},
+                      {"ports", A{}},
+                      {"regions", A{}},
+                      {"gaps", std::move(Gaps)}};
   return Result;
 }
 

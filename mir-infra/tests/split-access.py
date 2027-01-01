@@ -159,6 +159,11 @@ OBJECTS = {
     "in_space_3": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),
     "in_space_5": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),
     "in_space_3_wrong": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join("%a", "%b")], R, R),
+    # A flat pointer. All accesses have one pointer, so no access can use local or private memory by its own address space.
+    "in_space_0": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),
+    "in_space_0_wrong": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join("%a", "%b")], R, R),
+    "in_space_0_scalar": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),
+    "in_space_0_scalar_wrong": (WHOLE, [LOW, *at(1, flags=IN), load("b", "s16", base="%q", **SHORT), *join()], R, R),
 }
 OBJECT_STORES = {
     "in_store_halves": (WORD, [*high(), *at(2, flags=IN), DOWN, UP], P, P),
@@ -166,6 +171,8 @@ OBJECT_STORES = {
     "in_store_exchanged": (WORD, [*high(), *at(2, flags=IN), store("h", "s16", align=4), store("x", "s16", base="%q")], R, R),
     "in_store_offset": (WORD, [*high(), *at(1, flags=IN), DOWN, store("h", "s16", base="%q")], R, R),
     "in_store_outside": (WORD, [*high(), *at(3, flags=IN), DOWN, store("h", "s16", base="%q")], R, R),
+    "in_store_space_0": (WORD, [*high(), *at(2, flags=IN), DOWN, UP], P, P),
+    "in_store_space_0_wrong": (WORD, [*high(), *at(2, flags=IN), store("h", "s16", align=4), store("x", "s16", base="%q")], R, R),
     "in_store_past": (WORD, [*high(), DOWN, *at(5, "t", "inbounds "), *at(-3, base="%t"), UP], N, P),
 }
 H2, B2, I16 = "<2 x s16>", "<2 x s8>", "s16"
@@ -236,6 +243,9 @@ def body(name, lines, target):
             entry = f"%p:_(p{space}) = COPY $vgpr6"
             lines = [line.replace("p1)", f"p{space})").replace("addrspace 1", f"addrspace {space}").replace("i64", "i32").replace("s64", "s32")
                      for line in lines]
+    if "_space_0" in name:
+        entry = f"%p:_(p0) = COPY {'$sgpr6_sgpr7' if 'scalar' in name else '$vgpr6_vgpr7'}"
+        lines = [line.replace("p1)", "p0)").replace(", addrspace 1", "") for line in lines]
     if name in STORES:
         entry += f"\n  %x:_(s32) = COPY {'$w1' if target else scalar}"
         end = ["RET_ReallyLR" if target else "S_ENDPGM 0"]

@@ -625,7 +625,11 @@ These limits also apply:
   and all their memory operands have the same space. Global and constant pointers
   with the same bits name the same byte. The claim uses the space of the memory
   operand. A pointer that an AMDGPU function only stores is a second exception: it needs no
-  memory model for its address space.
+  memory model for its address space. A load from address space 6 is a third exception, see the item below.
+  On AMDGPU, the function can read the pointer from VGPRs or from SGPRs. A live-in
+  has one defined value, so an overlap of two different views is `UNSUPPORTED`.
+  This is also so for a flat pointer (address space 0), for example of
+  [divided accesses](#split-and-merged-accesses) and of a last store.
 - **Pointers as stored values.** An AMDGPU function can store an integral pointer or a vector
   of them if it comes from a VGPR, has no register bank and has no other use than `G_STORE`,
   `G_BITCAST` or `G_PTRTOINT`. The model stores the bits of the pointer and no provenance.
@@ -640,6 +644,16 @@ These limits also apply:
   - No access and no `G_PTR_ADD` uses it. The model has no statement about the memory that a loaded pointer names. Such a
     function is `UNSUPPORTED`.
   - The two sides do not have pointers to different address spaces in one result.
+- **Address space 6 (32-bit constant).** A load through such a pointer is a load from
+  address space 4, as in the legalizer of LLVM. The pointer gives the low 32 bits of
+  the address. The function gives the high 32 bits (`highBitsOf32BitAddress` under
+  `machineFunctionInfo`). The MIR parser of LLVM takes a missing key as 0, also if the
+  function has the attribute `"amdgpu-32bit-address-high-bits"`. A sum in address
+  space 6 wraps at 32 bits. A load that goes around the end of address space 6 has
+  undefined behavior. The function must have one block. The only other uses of the
+  pointer are `COPY`, `G_PTRTOINT`, `G_INTTOPTR`, `G_PTR_ADD` without `nusw` and
+  `inbounds`, and a `G_ADDRSPACE_CAST` to address space 4. Each other function with an
+  access in address space 6 is `UNSUPPORTED`, for example with a store or a volatile load.
 - **Flat memory with local or private memory.** A flat pointer (address space 0) can
   name the same byte as a local (3) or private (5) pointer. The model has no
   statement about such an alias. If the two functions together access address space
@@ -1308,9 +1322,9 @@ accesses](#indexed-loads-and-stores) also apply.
 
 ### Atomic accesses
 
-`G_ATOMIC_CMPXCHG`, `G_ATOMIC_CMPXCHG_WITH_SUCCESS`, the `G_ATOMICRMW_*` opcodes, and
-`G_LOAD` and `G_STORE` with an atomic ordering have a sequential model for
-[real LLVM MIR](#input-form-2-real-llvm-mir).
+`G_ATOMIC_CMPXCHG`, `G_ATOMIC_CMPXCHG_WITH_SUCCESS`, `G_AMDGPU_ATOMIC_CMPXCHG`, the
+`G_ATOMICRMW_*` opcodes, and `G_LOAD` and `G_STORE` with an atomic ordering have a
+sequential model for [real LLVM MIR](#input-form-2-real-llvm-mir).
 
 **The model has one thread.** An atomic operation is a load, an operation and a
 store. No other thread writes between them, or between two accesses of the
@@ -1345,6 +1359,10 @@ finds an input for which one thread shows the difference.
 
 Special cases:
 
+- **`G_AMDGPU_ATOMIC_CMPXCHG`.** It is `G_ATOMIC_CMPXCHG` with one vector operand: the
+  new value is in lane 0, and the compared value is in lane 1.
+- **A block without a terminator.** If the last instruction is an atomic operation that
+  writes, the final memory is the observed result.
 - **Floating-point operations.** These are `FADD`, `FSUB`, `FMAX`, `FMIN`, `FMAXIMUM`,
   `FMINIMUM`, `FMAXIMUMNUM` and `FMINIMUMNUM`. LLVM permits more than one result, for
   example a different NaN. So the written value is not known, and both sides must have the
