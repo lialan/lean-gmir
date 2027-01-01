@@ -643,6 +643,11 @@ These limits also apply:
   [separate limits](#floating-point-functions-with-blocks-loads-or-stores).
 - **Instruction selection.** AMDGPU and AArch64 have a small number of patterns that
   compare generic MIR with selected instructions. RISC-V has none.
+- **Register bank selection on AArch64.** The new side can have the property `RegBankSelected` that the old side does not have, if both
+  sides are `Legalized`. A register bank says where the bits are, and the value keeps the width of its type. So a bank has no effect on the
+  claim, and a `COPY` between two banks is a copy of the bits. The bank `GPR` can hold a scalar or a pointer of at most 64 bits, and `FPR` a
+  value of at most 128 bits. For a larger value and for the bank `CC` the reason is `requires integer LLT and modeled bank`. For each other
+  difference of the properties the reason is `the two sides have different machine function properties`.
 - **`RUN` lines.** `pass`, `--mir-checks`, `--pr` and `review` read the `RUN` line but
   do not start a shell. They accept a fixed list of `llc` options and at most
   256 jobs. A different `RUN` line is an error, or a skipped test in a PR.

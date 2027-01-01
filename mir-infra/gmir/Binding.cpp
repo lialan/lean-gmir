@@ -74,6 +74,17 @@ A regroupLanes(A &Nodes, const A &Source, unsigned InputWidth,
   return Lanes;
 }
 
+// An AArch64 bank says where the bits of a value are. The value has the width
+// of its LLT, and a COPY between banks keeps the bits. So a bank needs only
+// space for the value. GPR can also hold a pair of X registers (128 bits), but
+// no rule needs it.
+static bool fitsAArch64Bank(const O &Register, unsigned Count, unsigned Width) {
+  auto Bank = Register.getString("bank");
+  return Bank == "GPR"   ? Count == 1 && Width <= 64
+         : Bank == "FPR" ? Count * Width <= 128
+                         : false;
+}
+
 unsigned pointerWidth(StringRef Type, StringRef Layout) {
   unsigned AS;
   if (!Type.consume_front("p") || Type.getAsInteger(10, AS))
@@ -493,6 +504,7 @@ struct Scalar {
                         .str());
       unsigned PtrWidth = Ptr ? num(*Ptr, "layoutWidth")
                               : pointerWidth(l.value_or(""), str(f, "layout"));
+      unsigned PtrLanes = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
       if (Ptr && memory && !isMemorySpace(num(*Ptr, "addressSpace")))
         return fail(("no memory model for address space " +
                      Twine(num(*Ptr, "addressSpace")))
@@ -506,6 +518,7 @@ struct Scalar {
              (Reads && (!FinalStore || Straight))))) &&
           field(o, "class") == V(nullptr) &&
           (field(o, "bank") == V(nullptr) ||
+           (AArch64 && fitsAArch64Bank(o, PtrLanes, PtrWidth)) ||
            (FinalStore && o.getString("bank") == "SGPR"))) {
         unsigned AS;
         if (Ptr) {
@@ -527,16 +540,15 @@ struct Scalar {
         if ((PointerBits || StoreAddress) && Ptr &&
             Ptr->getInteger("indexWidth") == PtrWidth)
           FullIndexPointers.insert(r);
-        unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
-        if (Count != 1) {
+        if (PtrLanes != 1) {
           if (!Little)
             return fail("vector in a big-endian data layout");
           if ((!gpu && !AArch64) || memory || Wave || Group || Workitem ||
-              Count > 64)
+              PtrLanes > 64)
             return fail("unsupported pointer vector");
           Vector = true;
         }
-        Shapes[r] = {Count, PtrWidth};
+        Shapes[r] = {PtrLanes, PtrWidth};
         width[r] = PtrWidth;
         continue;
       }
@@ -557,11 +569,9 @@ struct Scalar {
       // Physical wave masks are outside the lane-local model.
       bool Predicate = gpu && o.getString("bank") == "VCC" &&
                        Shape.Count == 1 && Shape.Width == 1;
-      // Pre-legalization AArch64 can constrain only the condition and
-      // its producer to GPR. The LLT still determines the value width.
-      bool General = AArch64 && o.getString("bank") == "GPR" &&
-                     Shape.Count == 1 && Shape.Width <= 64 &&
-                     (Element.starts_with("i") || Element.starts_with("s"));
+      // The legalizer can also constrain some registers to a bank before the
+      // bank selection.
+      bool General = AArch64 && fitsAArch64Bank(o, Shape.Count, Shape.Width);
       if (XLen && FPProgram) {
         if (l != "f64" ||
             (o.getString("bank") != "FPRB" && o.getString("bank") != "GPRB"))
@@ -2984,7 +2994,15 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   if (!gpu && (!XLen || ToMachine) && !AArch64)
     return gap("no semantic profile for the target triple " + Target +
                (XLen ? " after instruction selection" : ""));
-  if (!ToMachine && !BankSelection && PropertiesOf(f) != PropertiesOf(h))
+  // "RegBankSelected" says which pass ran. On AArch64 it does not change the
+  // meaning of an instruction, and project() checks each bank. The claim has
+  // all instructions of both sides, so it also has the changes of the pass.
+  bool AArch64Banks = AArch64 && !ToMachine &&
+                      StringRef(str(f, "properties")).contains(", Legalized") &&
+                      StringRef(str(h, "properties")).contains(", Legalized") &&
+                      PropertiesOf(h) == PropertiesOf(f) + ", RegBankSelected";
+  if (!ToMachine && !BankSelection && !AArch64Banks &&
+      PropertiesOf(f) != PropertiesOf(h))
     return gap("the two sides have different machine function properties");
   if (!ToMachine && flag(f, "ssa") && f.getObject("frame") &&
       h.getObject("frame") && num(object(f, "frame"), "objects") &&
