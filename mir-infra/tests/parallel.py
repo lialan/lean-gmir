@@ -68,7 +68,14 @@ else:
     data = capture.read_bytes()
     start = data.index(b'"compiler":"') + len(b'"compiler":"')
     try:
-        capture.write_bytes(data[:start] + (b"1" if data[start:start + 1] == b"0" else b"0") + data[start + 1:])
+        changed = data[:start] + (b"1" if data[start:start + 1] == b"0" else b"0") + data[start + 1:]
+        capture.write_bytes(changed)
+        assert b"trailer mismatch" in run(1, 2, *replay).stderr
+        # Recompute the trailer so replay reaches the compiler identity check.
+        trailer = data.rindex(b'{"digest":"') - 4
+        digest = hashlib.sha256(data[:trailer]).hexdigest().encode()
+        updated = hashlib.sha256(changed[:trailer]).hexdigest().encode()
+        capture.write_bytes(changed[:trailer] + data[trailer:].replace(digest, updated))
         stderr = run(1, 2, *replay).stderr
         assert b"CAPTURE_MISMATCH" in stderr and b"another build of mir-llc: make the evidence again" in stderr, stderr
     finally:
