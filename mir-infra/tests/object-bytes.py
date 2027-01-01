@@ -16,7 +16,7 @@ BETWEEN = ("no proof, and no counterexample in which the new side can access the
            "pointers of these accesses are in one object")
 MIXED, MASK = "unsupported mixed memory profile", "unsupported G_PTRMASK: a pointer result in a function with a memory access"
 HEAD = """--- |
-  target datalayout = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-n32:64-S32-A5-G1"
+  target datalayout = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-n32:64-S32-A5-G1"
   target triple = "amdgcn-amd-amdhsa"
 """
 TAIL = """  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }
@@ -32,16 +32,16 @@ NUMBER = [*WORDS, "%m:_(i64) = G_MERGE_VALUES %lo, %hi", "%u:_(p1) = G_INTTOPTR 
 
 def at(base, offset, name, space):
     """The lines of an address and its register."""
-    width = 32 if space in (3, 5) else 64
+    width = 32 if space in (3, 5, 6) else 64
     if not offset:
         return [], base
     return [f"%c{name}:_(i{width}) = G_CONSTANT i{width} {offset}",
             f"%q{name}:_(p{space}) = G_PTR_ADD {base}, %c{name}(i{width})"], f"%q{name}"
 
 
-def load(name, bits, offset=0, base="%p", space=1):
+def load(name, bits, offset=0, base="%p", space=1, kind="load"):
     lines, place = at(base, offset, name, space)
-    return [*lines, f"%{name}:_(i{bits}) = G_LOAD {place}(p{space}) :: (load (s{bits}), align 1, addrspace {space})"]
+    return [*lines, f"%{name}:_(i{bits}) = G_LOAD {place}(p{space}) :: ({kind} (s{bits}), align 1, addrspace {space})"]
 
 
 def store(value, name, bits, offset=0, base="%p", space=1, align=1):
@@ -78,6 +78,18 @@ def two_stores(space):
 
 def one_store(space):
     return [*BYTES, "%m:_(i32) = G_MERGE_VALUES %x8, %x8, %x8, %x8", *store("%m", "v", 32, space=space), *ZERO]
+
+
+def kernel(*middle):
+    """A kernel with a pointer of address space 6 and a store to the stack."""
+    return ["%s:_(p5) = COPY $vgpr0", "%g:_(p1) = COPY $vgpr2_vgpr3", "%w:_(p1) = COPY $vgpr4_vgpr5", *BYTES,
+            "%z:_(p6) = COPY $sgpr0", *load("t", 8, 4, "%z", 6), *store("%x8", "s", 8, base="%s", space=5), *middle,
+            *store("%t", "g", 8, base="%g")]
+
+
+SIX = [*load("a", 8, 0, "%z", 6), *load("b", 8, 9, "%z", 6)]
+VOLATILE = [*load("a", 8, kind="volatile load"), *load("b", 8, 3)]
+VOLATILES = [*load("a", 8, 0, "%w", kind="volatile load"), *load("b", 8, 3, "%w", kind="volatile load")]
 
 
 def masked(*middle):
@@ -119,6 +131,13 @@ CASES = {
     # These forms have no model. A verdict here must obey the rule: "masked" and "read_and_write" are right.
     "masked": (1, masked(*reads(0, 3, base="%u")), masked(*read(32, base="%u")), S, None, MASK),
     "read_and_write": (1, PARTS, WHOLE, S, None, MIXED),
+    # A volatile access does not prove that another access is defined, so it must not permit the bytes between two accesses.
+    "volatile_old": (1, [*VOLATILE, *ZERO], read(32), S, None,
+                     "unsupported G_PTR_ADD: computed address in a function without a store"),
+    "kernel_volatile": (1, kernel(*VOLATILES), kernel(*VOLATILES, *load("d", 8, 1, "%w")), S, None, "unsupported load"),
+    # Known wrong answer, W68. Wanted: no REFUTED. The new read at %z + 7 is between the old reads at %z and %z + 9. The address
+    # of a pointer of address space 6 comes from an integer, so the rule does not find the object.
+    "kernel_six": (6, kernel(*SIX), kernel(*SIX, *load("d", 8, 7, "%z", 6)), R, N, "undefined"),
     "store_between_loads": (1, [*BYTES, *reads(0, 3)], [*BYTES, *store("%x8", "c", 8, 1), *reads(0, 3)], S, None, MIXED),
 }
 
@@ -131,7 +150,9 @@ def module(side):
         if any(re.search(r"%p\b", line) for line in code):
             code = [f"%p:_(p{space}) = COPY {'$vgpr0' if space in (3, 5) else '$vgpr0_vgpr1'}", *code]
         live = sorted({line.split("COPY ")[1] for line in code if "COPY $" in line})
-        lines = [f"liveins: {', '.join(live)}", *code, "$vgpr16 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr16"]
+        result = any(line.startswith("%r:") for line in code)
+        last = ["$vgpr16 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr16"] if result else ["S_ENDPGM 0"]
+        lines = [f"liveins: {', '.join(live)}", *code, *last]
         text += f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n" + "".join(f"    {x}\n" for x in lines) + "...\n"
     return text
 

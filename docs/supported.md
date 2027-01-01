@@ -723,15 +723,22 @@ These limits also apply:
   accesses two bytes of one object, it can also access each byte between them. A counterexample must agree with this, and
   Lean checks it (`spansPermitted` in the claim). Two accesses are in one object if they have the same address space and
   their pointers come from the same entry registers through `COPY`, `G_PTR_ADD`, `G_PTRMASK`, or a `G_MERGE_VALUES` of these
-  registers in the same order. A pointer from `G_INTTOPTR`, a load, a `G_SELECT` or a `G_PHI` is not in this rule.
+  registers in the same order. A pointer from `G_INTTOPTR`, a load, a `G_SELECT` or a `G_PHI` is not in this rule. A volatile
+  or atomic access of the old side does not count.
+  - **This is an assumption of the tool:** an entry pointer is based on one object. LangRef lets the result of an `inttoptr`
+    be based on each pointer that contributes to its value, so a caller could pass a pointer that reaches two objects with a
+    gap between them. The tool assumes that this does not occur for an entry register.
   - The new side can read each byte between two old accesses, with a load that is not volatile and not atomic.
-  - The new side can write such a byte only if one of these old accesses is a store. **This is an assumption of the tool and
-    not a sentence of LangRef:** an allocated object is writable as a whole or not at all. So if the old side writes one
-    byte of an object, a counterexample cannot depend on a missing write permission for another byte of it. The only
-    read-only memory that LangRef defines is a global `constant`, and that is a complete variable. The attribute `writable`
-    speaks only about the first bytes of a pointer argument.
+  - The new side can write such a byte only if at least one store is among all old accesses through this pointer that the old
+    side executes. This store can be at any place: loads at `%p` and `%p + 3` and a store at `%p + 8` permit a write at
+    `%p + 1`. **This is an assumption of the tool and not a sentence of LangRef:** an allocated object is writable as a whole
+    or not at all. So if the old side writes one byte of an object, a counterexample cannot depend on a missing write
+    permission for another byte of it. The only read-only memory that LangRef defines is a global `constant`, and that is a
+    complete variable. The attribute `writable` speaks only about the first bytes of a pointer argument.
   - A wrong value, a changed byte, and an access before the first or after the last old access are still `REFUTED`. If
     the value is right, the result is `UNKNOWN`, because the claim of a proof is for each memory.
+  - **Known wrong answer (W68): a pointer of address space 6.** The tool makes its address from an integer, so this rule does
+    not apply yet. A new read between two old accesses of such a pointer can still be `REFUTED`, although it is permitted.
 - **A load on one side only.** A load has undefined behavior if its address has no
   permission or a wrong alignment. In a function with one block and without a store, a
   new version that adds an ordinary load is `REFUTED`, also if nothing uses the value.

@@ -2762,6 +2762,11 @@ ObjectAccesses objectAccesses(const O &Facts) {
         !Pointers.Types.at(*Reg).getObject("pointer") ||
         Mem.getString("bytes").value_or("").getAsInteger(10, Bytes))
       continue;
+    // LangRef, "Volatile Memory Accesses": a volatile access does not prove
+    // that another access to this address is defined.
+    if ((num(Mem, "flags") & MachineMemOperand::MOVolatile) ||
+        num(Mem, "success"))
+      continue;
     if (auto Origin = Pointers.origin(*Reg))
       Groups[{*Origin, num(Mem, "addressSpace")}].push_back(
           {unsigned(I), Bytes, Store, Addresses.place(*Reg)});

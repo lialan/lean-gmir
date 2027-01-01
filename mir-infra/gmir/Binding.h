@@ -293,7 +293,8 @@ std::optional<ExpandedPair> selectPointerValues(const Pair &P,
 std::optional<ExpandedPair> expandShortPointers(const Pair &P,
                                                 const O &Analysis);
 // The accesses that use pointers into one object: copies, sums and masks of the
-// same entry registers, in one address space. Each row has the number of the
+// same entry registers, in one address space. Volatile and atomic accesses are
+// not here. Each row has the number of the
 // instruction and the number of the group. A group is here only if it can have
 // bytes between its accesses, or if it has loads and stores. This selects the
 // condition of a counterexample (MemoryProgram.grantsSpans in
