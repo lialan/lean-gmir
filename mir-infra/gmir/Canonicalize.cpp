@@ -449,7 +449,10 @@ A freeResultSigns(const O &Binding) {
     }
   };
   const auto *Sides = Binding.getArray("effects");
-  if (!Sides || Sides->empty())
+  // The sides of a store context are lists (StoreContext.cpp). Their
+  // floating-point operation is the same on both sides, and this form has no
+  // counterexample. So no sign is free.
+  if (!Sides || Sides->empty() || !Sides->front().getAsObject())
     return {};
   const auto &Old = obj(Sides->front());
   if (Old.get("insts"))

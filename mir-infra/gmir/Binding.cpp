@@ -322,6 +322,8 @@ struct Scalar {
   // One access and its parts, or one store with other lanes. See
   // selectDivided.
   bool Divided = false;
+  // Each G_IMPLICIT_DEF is a choice of the divided programs.
+  bool DividedPicks = false;
   // All accesses are loads, and their memory operands have one address space.
   bool SharedSpace = false;
   unsigned VolatilePrefix = 0;
@@ -937,7 +939,8 @@ struct Scalar {
       if (Flip || GuardedFP)
         op.resize(op.find('!'));
       bool Implicit = FPProgram && n.op == "IMPLICIT_DEF";
-      bool Pick = Implicit || (choice && n.op == "G_IMPLICIT_DEF");
+      bool Pick =
+          Implicit || ((choice || DividedPicks) && n.op == "G_IMPLICIT_DEF");
       bool Site =
           Pick || (choice && (n.op == "G_ANYEXT" || n.op == "G_FREEZE"));
       bool Store = memory && n.op == "G_STORE";
@@ -1219,6 +1222,24 @@ struct Scalar {
           // splitUndefined gives each use a definition of its own.
           if (Uses > 1 || (!Uses && !MaskedUse))
             return fail("choice use count");
+          if (DividedPicks) {
+            // The programs have the choice. Here it is a value without a name.
+            // An arbitrary address has no proof in each LLVM reading
+            // (UndefinedReading).
+            if (pointers.count(d))
+              return fail("unsupported G_IMPLICIT_DEF: a pointer together with "
+                          "a memory access");
+            A Lanes;
+            for (unsigned K = 0; K < Shapes.at(d).Count; ++K, ++Loaded) {
+              LoadedWidths.push_back(width[d]);
+              Lanes.push_back(A{"in", inputs.size() + Loaded, width[d]});
+            }
+            values.emplace(d, Lanes.size() == 1
+                                  ? Lanes[0]
+                                  : V(A{"lanes", std::move(Lanes)}));
+            source.push_back(A{i, d, values.at(d)});
+            continue;
+          }
         } else {
           auto Src = obj(a[1]).getInteger("vreg");
           if (!Src || !values.count(*Src) ||
@@ -3314,6 +3335,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       return gap("unsupported control or effect");
   }
   Scalar s;
+  auto IsFreeze = [](const Node &N) { return N.op == "G_FREEZE"; };
   bool AnyExt = false, Frexp = false, SourceFrexp = false;
   unsigned OldLoads = 0, NewLoads = 0;
   s.Straight = f.get("straightMemory");
@@ -3375,6 +3397,12 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
         }
       }
     }
+  // dividedOK has a rule for an arbitrary value, but not for a frozen one.
+  if (s.Divided && s.choice && !llvm::any_of(old.nodes, IsFreeze) &&
+      !llvm::any_of(now.nodes, IsFreeze)) {
+    s.choice = false;
+    s.DividedPicks = true;
+  }
   unsigned OldEnd = old.executableEnd(), NewEnd = now.executableEnd();
   if (!OldEnd || !NewEnd)
     return gap("missing executable instruction");
@@ -3498,8 +3526,9 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                 field(old.mi(1), "memory") == field(now.mi(1), "memory");
   s.memory |= s.Reads;
   if ((s.choice && s.memory && !ReadFP) ||
-      (s.Division && (s.choice || (s.memory && !s.OrderedStores))))
+      (s.Division && s.memory && !s.OrderedStores))
     return gap("mixed effects");
+  bool DividedChoice = s.Division && s.choice;
   if (Frexp && (s.memory || s.Wave || s.Group || s.Workitem || s.Division))
     return gap("unsupported frexp context");
   if (s.Wave || s.Group || s.Workitem) {
@@ -3777,6 +3806,10 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                 FPCode(old) && FPCode(now);
   if (XLen && HasOperation && BankedDouble(old) && BankedDouble(now))
     s.FPProgram = true;
+  // Only the programs with floating-point sites keep each trap and each choice
+  // of a side in the order of its instructions.
+  if (DividedChoice && !s.FPProgram)
+    return gap("mixed effects");
   if (Selection && !s.FPProgram)
     return gap("unsupported floating selection context");
   if (s.FPProgram && s.choice)
@@ -4890,8 +4923,8 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
       Place = std::move(Split->Location);
       return O{{"kind", "UNSUPPORTED"}, {"reason", Split->Unsupported}};
     }
-    auto Binding = bindIntrinsics(Split->Pairing, Split->Analysis, Place,
-                                  Profile, ComposeRegions);
+    auto Binding = bindFlags(Split->Pairing, Split->Analysis, Place, Profile,
+                             ComposeRegions);
     restoreLocation(Binding, Place, *Split, P);
     return Binding;
   };

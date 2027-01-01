@@ -3768,6 +3768,18 @@ static std::string storedLanes(const V &Endpoint) {
   return {};
 }
 
+// One store of an arbitrary value, and a store to the same bytes. The value of
+// G_IMPLICIT_DEF is a choice, and only the divided programs have a choice
+// together with a memory access.
+static bool isArbitraryStore(ArrayRef<PlainAccess> Old,
+                             ArrayRef<PlainAccess> New, const O &Facts) {
+  return Old.size() == 1 && New.size() == 1 && Old[0].Store && New[0].Store &&
+         Old[0].Offset == New[0].Offset && Old[0].Bytes == New[0].Bytes &&
+         llvm::any_of(array(Facts, "mi"), [](const V &Row) {
+           return str(obj(Row), "mnemonic") == "G_IMPLICIT_DEF";
+         });
+}
+
 std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
   std::optional<std::vector<PlainAccess>> Sides[2];
   for (unsigned Side : {0u, 1u}) {
@@ -3786,7 +3798,8 @@ std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
                    New[0].Store && Old[0].Bytes == New[0].Bytes &&
                    Old[0].Offset == New[0].Offset &&
                    storedLanes(P.old) != storedLanes(P.now);
-  if (!isDivided(Old, New) && !isReshaped(Old, New) && !Regrouped)
+  if (!isDivided(Old, New) && !isReshaped(Old, New) && !Regrouped &&
+      !isArbitraryStore(Old, New, object(obj(P.old), "facts")))
     return std::nullopt;
   ExpandedPair Result{P, {}, {}, {}, {}, {}};
   bool InBounds = false;

@@ -573,6 +573,10 @@ These limits also apply:
   the function contains `G_IMPLICIT_DEF` or `G_FREEZE`, or stores a vector, the
   limit is usually 16 live-in lanes. A `G_BITCAST` that changes the width of the
   lanes needs a little-endian data layout.
+- **A division together with a choice.** A function with a division and a `G_ANYEXT`, `G_IMPLICIT_DEF` or `G_FREEZE` is
+  `UNSUPPORTED` with the reason `mixed effects`. An exception is a function that also has a floating-point operation. There
+  each side keeps its traps and its choices in the order of its instructions. A proof then needs a new side without a
+  trap. If the new side has a division that can trap, the result is `UNKNOWN` or `REFUTED`.
 - **Floating-point values in two registers.** AMDGPU passes an `f64` value in two
   32-bit registers. The function makes the value with `G_MERGE_VALUES` and
   splits the result with `G_UNMERGE_VALUES`. These two instructions and
@@ -665,7 +669,8 @@ These limits also apply:
   with one thread. A fence has only the
   [preservation tier](#operations-without-a-bit-exact-meaning), and not
   together with a load or a store. A function that has
-  both memory and `G_IMPLICIT_DEF` or `G_FREEZE` is usually `UNSUPPORTED`.
+  both memory and `G_IMPLICIT_DEF` or `G_FREEZE` is usually `UNSUPPORTED`. An exception is `G_IMPLICIT_DEF` with
+  [split and merged accesses](#split-and-merged-accesses).
 - **A load that becomes wider.** An AMDGPU pass can make a load wider if the alignment is at least the new size, because
   the complete aligned block is then readable. LangRef gives this only to a target that knows it. So the additional
   bytes are no counterexample on AMDGPU: the memory of a counterexample lets the new side read them, and Lean checks
@@ -1246,7 +1251,8 @@ these conditions hold:
 - One side has one load or one store. The other side has two or more accesses of the same kind, and each one is smaller. Or
   each side has one load, and the new load reads only bytes of the old load. On AMDGPU the new load can read the complete
   [aligned block](#input-form-2-real-llvm-mir) of the old load. Or each side has one store of the same bytes, and the stored values have
-  different numbers of lanes, for example `s64` and `<2 x s32>`.
+  different numbers of lanes, for example `s64` and `<2 x s32>`. Or each side has one store of the same
+  bytes, and the old function has a `G_IMPLICIT_DEF`.
 - Each address of these accesses is one pointer plus constants (`G_PTR_ADD`, `G_CONSTANT`). In a split the constants differ.
   With one load on each side they are equal, unless the two addresses are constants, for example 0 and 12. A `COPY` of an
   address between virtual registers is `UNSUPPORTED`.
@@ -1255,6 +1261,10 @@ these conditions hold:
 The Lean kernel checks the rest with `dividedOK` (`GMIR/MemorySplit.lean`): the old side permits each byte, the old accesses
 give the alignment of each new access, and each bit of a stored or returned value is equal. The old access also shows
 that a new `nuw G_PTR_ADD` does not wrap.
+
+Both functions can have `G_IMPLICIT_DEF` (`tiedOK` in the same file). Each use of a `G_IMPLICIT_DEF` reads its own arbitrary value.
+Each bit of an old arbitrary value is a constant or one bit of a new arbitrary value. An old instruction that reads an arbitrary
+value gives one result to all uses of this result. So two uses of the result are not equal to two independent new values.
 
 If a `G_PTR_ADD` of one side has the flag `inbounds`, the claim has one object for the pointer (`GMIR/MemoryObjects.lean`). The
 pointer must be one register of the function entry. The object is a range of addresses, equal for both sides:
@@ -1286,7 +1296,10 @@ Limits:
   wider than a lane of the result, for example a load of `<8 x s16>` that becomes a load of `<4 x s32>` and a `G_BITCAST`.
 - A function with `G_ANYEXT`, or with a load that leaves high bits undefined, can be `PROVED` but not `REFUTED`. On the
   old side, this instruction must be the last one before the result. The reason of an `UNKNOWN` then names `G_ANYEXT`.
-- A volatile or atomic access, a store to constant memory, `G_IMPLICIT_DEF` and `G_FREEZE` are `UNSUPPORTED`.
+- A function with `G_IMPLICIT_DEF` can be `PROVED` but not `REFUTED`. The reason of an `UNKNOWN` then names `G_IMPLICIT_DEF`.
+  An address that is a `G_IMPLICIT_DEF` is `UNSUPPORTED`.
+  Two old arbitrary values that the new side reads as one value have no proof.
+- A volatile or atomic access, a store to constant memory, and `G_FREEZE` are `UNSUPPORTED`.
 
 ### Block copies and fills
 

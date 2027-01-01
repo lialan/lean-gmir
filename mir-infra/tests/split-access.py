@@ -202,7 +202,45 @@ RESHAPED = {
     "widened": (OPEN, WHOLE, N, None),
     "widened_past": ([load("n", "s24", type="s24", align=2), OPEN[1]], [load("r", "s32", align=2)], S, None),
 }
-LOADS |= OBJECTS | RESHAPED
+
+
+def pick(name, type="s16"):
+    return f"%{name}:_({type}) = G_IMPLICIT_DEF"
+
+
+def merge(high, low, name="r"):
+    return f"%{name}:_(s32) = G_MERGE_VALUES %{low}(s16), %{high}"
+
+
+HALF = load("n", "s16", type="s16", align=2)
+# The sign bit of one choice is nine bits of the result.
+SIGNS = [pick("c", "s8"), "%u:_(s16) = G_SEXT %c(s8)"]
+PAIR = [load("a", "s8", align=2, **SHORT), *at(1), load("b", "s8", base="%q", **SHORT), *join(by=8)[:2], "%w:_(s32) = G_OR %s, %a"]
+LOADED = [*PAIR, "%l:_(s16) = G_TRUNC %w(s32)"]
+ZERO = "%u:_(s16) = G_CONSTANT i16 0"
+# An arbitrary value together with a load. The value of a new choice selects the value of an old choice.
+PICKED = {
+    "pick": ([HALF, pick("u"), merge("u", "n")], [*LOADED, pick("v"), merge("v", "l")], P, None),
+    "pick_exchanged": ([HALF, pick("u"), merge("u", "n")], [*LOADED, pick("v"), merge("l", "v")], N, None),
+    # A constant is one of the values. The opposite is false.
+    "pick_constant": ([HALF, pick("u"), merge("u", "n")], [*LOADED, ZERO, merge("u", "l")], P, None),
+    "pick_added": ([HALF, ZERO, merge("u", "n")], [*LOADED, pick("v"), merge("v", "l")], N, None),
+    "pick_extended": ([HALF, pick("u"), merge("u", "n")], [*LOADED, "%r:_(s32) = G_ANYEXT %l(s16)"], P, None),
+    # Nine bits of the result are one old choice, and LLVM can read a different value for each of them. So this has no proof.
+    # tests/RegionResize.lean has one old choice with two uses.
+    "pick_shared": ([HALF, *SIGNS, merge("u", "n")], [*LOADED, *SIGNS, merge("u", "l")], N, None),
+    "pick_independent": ([HALF, *SIGNS, merge("u", "n")], [*LOADED, pick("v"), merge("v", "l")], N, None),
+    # LLVM can read a different value for each use of the G_ZEXT.
+    "pick_two_uses": ([HALF, pick("c", "s8"), "%z:_(s16) = G_ZEXT %c(s8)", "%u:_(s16) = G_ADD %z, %z", merge("u", "n")],
+                      [*LOADED, pick("v"), merge("v", "l")], N, None),
+    # The flag inbounds together with an arbitrary value of the old side. In the second case the sum with the flag is after the end.
+    "in_pick": ([HALF, pick("u"), merge("u", "n")], [PAIR[0], *at(1, flags="nuw inbounds "), *PAIR[3:], LOADED[-1], pick("v"), merge("v", "l")], P, None),
+    "in_pick_past": ([HALF, pick("u"), merge("u", "n")],
+                     [PAIR[0], *at(3, "t", "inbounds "), *at(-2, base="%t"), *PAIR[3:], LOADED[-1], pick("v"), merge("v", "l")], N, None),
+    # A frozen value has no rule here.
+    "pick_frozen": ([HALF, pick("u"), "%f:_(s16) = G_FREEZE %u", merge("f", "n")], [*LOADED, pick("v"), merge("v", "l")], S, None),
+}
+LOADS |= OBJECTS | RESHAPED | PICKED
 # A flat pointer, and a constant pointer with a memory operand for global memory.
 ENTRIES = {
     "flat_halves": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),
@@ -221,6 +259,38 @@ STORES |= {
     "flat_store_exchanged": (WORD, [*high(), *at(2, flags=IN), store("h", "s16", align=4), store("x", "s16", base="%q")], R, R),
 }
 STORES |= OBJECT_STORES
+CUT = "%l:_(s16) = G_TRUNC %x(s32)"
+KNOWN = store("l", "s16", type="s16", align=4)
+V6 = "<6 x s16>"
+CUTS = [f"%y:_(<3 x s32>) = G_BITCAST %v({V6})", "%a:_(s32), %b:_(s32), %c:_(s32) = G_UNMERGE_VALUES %y(<3 x s32>)",
+        f"%w:_({V2}) = G_BUILD_VECTOR %a(s32), %b", store("w", V2, type=V2, align=16), *at(8), store("c", "s32", base="%q", align=8)]
+
+
+def built(first):
+    return f"%v:_({V6}) = G_BUILD_VECTOR %{first}(s16), %u, %u, %u, %u, %u"
+
+
+MIXED = [CUT, pick("u"), merge("u", "l", "m"), store("m", "s32", align=4)]
+STORES |= {
+    "pick_store": (MIXED, [CUT, KNOWN, pick("v"), *at(2), store("v", "s16", type="s16", base="%q", align=2)], P, None),
+    "pick_store_constant": (MIXED, [CUT, KNOWN, ZERO, *at(2), store("u", "s16", type="s16", base="%q", align=2)], P, None),
+    # An old choice can be a constant or a new choice, but not the value of a register.
+    "pick_store_known": (MIXED, [CUT, KNOWN, *at(2), store("l", "s16", type="s16", base="%q", align=2)], N, None),
+    "pick_store_changed": (MIXED, [CUT, pick("v"), store("v", "s16", type="s16", align=4), *at(2),
+                                   store("l", "s16", type="s16", base="%q", align=2)], N, None),
+    "pick_store_lost": (MIXED, [CUT, KNOWN], S, None),
+    # One store on each side.
+    "pick_store_one": (MIXED, [CUT, pick("v"), merge("v", "l", "m"), store("m", "s32", align=4)], P, None),
+    "pick_store_one_changed": (MIXED, [CUT, pick("v"), merge("l", "v", "m"), store("m", "s32", align=4)], N, None),
+    "pick_store_one_aligned": ([*MIXED[:3], store("m", "s32", align=2)], MIXED, N, None),
+    # A vector with arbitrary lanes, and its parts. A part can be a vector too.
+    "pick_store_vector": ([pick("v", V6), store("v", V6, type=V6, align=16)], [pick("v", V6), *CUTS], P, None),
+    # Each use of a G_IMPLICIT_DEF reads its own value, so the old lanes are independent too.
+    "pick_store_vector_uses": ([pick("u"), built("u"), store("v", V6, type=V6, align=16)], [pick("v", V6), *CUTS], P, None),
+    # The old lane 0 is known, and the new one is arbitrary.
+    "pick_store_vector_known": ([CUT, pick("u"), built("l"), store("v", V6, type=V6, align=16)], [pick("v", V6), *CUTS], N, None),
+    "pick_store_volatile": (MIXED, [*MIXED[:3], store("m", "s32", align=4, volatile="volatile ")], S, None),
+}
 VECTORS = {
     "vector": (VECTOR, [*PARTS, f"%r:_({V4}) = G_CONCAT_VECTORS %a, %b"], P, P),
     "vector_exchanged": (VECTOR, [*PARTS, f"%r:_({V4}) = G_CONCAT_VECTORS %b, %a"], R, R),
@@ -302,6 +372,8 @@ def check(target, report):
             assert "G_PTR_ADD with inbounds" in row["reason"] and "16384" not in row["reason"], row
         if name in ("extended_wrong", "in_extended_wrong", "block_extended", "lanes_extended_wrong", "widened") and found[0] == N:
             assert "undefined high bits" in row["reason"], row
+        if name.startswith("pick") and found[0] == N and name not in ("pick_shared", "pick_independent", "pick_two_uses"):
+            assert "G_IMPLICIT_DEF" in row["reason"], row
         for size in {"in_too_far": (20000,), "in_far_block": (16384,)}.get(name, ()):
             assert all("less than 16384 bytes" in side["reason"] and f"need {size} bytes" in side["reason"] for side in (row, row["reverse"])), row
 

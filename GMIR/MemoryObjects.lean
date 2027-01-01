@@ -154,6 +154,8 @@ def ObjectOf.spares (o : ObjectOf) (i : MemoryInst) : Bool :=
 def MemoryInst.simple : MemoryInst → Bool
   | .pure (.det i) => i.mono
   | .pure (.anyext ..) => true
+  -- The value does not depend on the state.
+  | .pure (.pick ..) => true
   | .pure _ => false
   | .access e => match e.place with
     | .space _ => e.kind == .load || e.kind == .store
@@ -723,6 +725,7 @@ theorem World.Under.pure {x y : World} (h : x.Under y) {i : ChoiceInst} (ok : (M
     rcases refines_iff.1 (h.regs v a) with e | e
     · rw [e]; trivial
     · rw [e]; exact .refl _
+  | pick w d => exact .inr ⟨_, _, rfl, rfl, h.regs.put (.refl _), h.access, h.bytes⟩
   | _ => cases ok
 
 /-- The check of a sum only removes the result. -/
@@ -940,7 +943,7 @@ theorem ObjectOf.check_old {o : ObjectOf} {flags : List Nat} {z : Regs} : ∀ {A
             simp only [ObjectOf.asks, ite_eq_right c]
             rfl
           exact next ec spares (fun x' n hx => MemoryInst.seats_sound h.near hx) (fun n => u.pure simple) asks
-      | anyext v w d a =>
+      | anyext | pick =>
         simp only [ObjectOf.check, Option.map_eq_some_iff] at eq
         obtain ⟨rest', ec, rfl⟩ := eq
         exact next ec spares (fun x' n hx => MemoryInst.seats_sound h.near hx) (fun n => u.pure simple) rfl
