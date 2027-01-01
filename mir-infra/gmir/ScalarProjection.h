@@ -12,8 +12,6 @@
 #include <optional>
 
 namespace mir {
-bool preservesIEEE(const O &Facts, unsigned Width);
-
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {

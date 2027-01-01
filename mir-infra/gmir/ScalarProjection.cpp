@@ -2116,7 +2116,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
         return fail("unsupported floating selection shape or flags");
       bool Bound = !Extreme && !Selection && isFPBound(n.op);
       bool Canon = n.op == "G_FCANONICALIZE";
-      bool FMA = FPProgram && (n.op == "G_FMA" || n.op == "G_FMAD");
+      bool FMA = FPProgram &&
+                 (n.op == "G_FMA" || n.op == "G_FMAD" || n.op == DivFmas);
       bool Reciprocal = FPProgram && isReciprocal(n.op);
       // The device selects one result that LLVM does not give. So an old site
       // does not permit each result of the model.

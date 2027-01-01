@@ -69,7 +69,7 @@ ANSWERS = {
                      "kept_reassociate"), LICENSED),
     **dict.fromkeys(("fuse_witness_kept", "gap_nsz_select", "approx_fsin_kept", "approx_flog2_kept", "approx_rcp_kept",
                      "approx_rsq_kept"), PROVED),
-    **dict.fromkeys(("approx_frem", "approx_fldexp", "approx_fmodf"), REFUTED),
+    **dict.fromkeys(("approx_frem", "approx_fldexp", "approx_fmodf", "approx_div_fixup"), REFUTED),
     **dict.fromkeys(("fuse_reassociate", "fuse_witness_only_add", "contract_2_24", "reassociate_inner", "reassociate_outer",
                      "reassociate_two_uses", "no_union", "no_union_reassociate", "reciprocal_nested", "fuse_witness_only_mul",
                      "nsz_two_uses", "nsz_users_equal", "nsz_users_equal_minus"), None)}
@@ -240,7 +240,8 @@ class Production(Verdicts, unittest.TestCase):
         for a pure intrinsic of the target. G_FREM, G_FLDEXP and G_FMODF are exact, and their result is not their operand."""
         self.assertEqual(len(APPROXIMATE), 38)
         self.decided(PROVED, "approx_fsin_kept", "approx_flog2_kept", "approx_rcp_kept", "approx_rsq_kept")
-        self.decided(REFUTED, "approx_frem", "approx_fldexp", "approx_fmodf")
+        # llvm.amdgcn.div.fixup is also exact.
+        self.decided(REFUTED, "approx_frem", "approx_fldexp", "approx_fmodf", "approx_div_fixup")
         self.refused(*(n for n in APPROXIMATE if n not in ANSWERS))
 
 

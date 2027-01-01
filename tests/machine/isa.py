@@ -24,5 +24,6 @@ class Isa(unittest.TestCase):
             print(name, pin)
         env = dict(os.environ, LEAN_PATH=os.pathsep.join(map(str, paths)))
         for bridge in ("machine/IsaBridge.lean", "machine/IntrinsicBridge.lean", "machine/ScanBridge.lean",
-                       "machine/Med3Bridge.lean", "dround/Bridge.lean", "machine/UByteBridge.lean"):
+                       "machine/Med3Bridge.lean", "dround/Bridge.lean", "machine/UByteBridge.lean",
+                       "machine/DivisionBridge.lean"):
             subprocess.run(["lean", "tests/" + bridge], env=env, check=True)

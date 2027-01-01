@@ -652,6 +652,9 @@ static std::string wideOperation(StringRef Op, StringRef Modes) {
     }
     return ("integral " + Modes + " ." + Rounding).str();
   }
+  // expandOperations accepts only the default mode.
+  if (Op == DivFmas)
+    return "moded .ieee .ieee .divFmas";
   auto Extreme = fpExtreme(Op);
   if (!Extreme.empty())
     return Modes.empty() ? ("extreme ." + Extreme).str()
@@ -967,7 +970,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   std::set<StringRef> Choices{
       "flip",     "G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_IMPLICIT_DEF",
       "G_FREEZE", "readFP",  "G_FMA",     "G_FADD",   "G_FSUB",
-      "G_FMUL",   "G_FDIV",  "G_FREM",    "G_FSQRT"};
+      "G_FMUL",   "G_FDIV",  "G_FREM",    "G_FSQRT", DivFmas};
   for (const auto &Step : Source) {
     auto Op = *arr(Step)[3].getAsString();
     if (!fpRounding(Op).empty() || isFPSelection(Op))
