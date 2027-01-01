@@ -45,50 +45,18 @@ struct Scalar {
   A Selectors;
   A LoadedWidths;
   StringRef ReturnOp;
-  // A tuple is one atomic value only when no other view of any of
-  // its lanes is read. The code never equates partial and whole aliases.
-  static std::set<std::string> units(StringRef name) {
-    name.consume_back("_LO16");
-    SmallVector<StringRef, 4> parts;
-    name.split(parts, '_');
-    if (parts.empty() || parts.size() > 32)
-      return {};
-    auto file = parts.front().take_front(4);
-    if (file != "SGPR" && file != "VGPR")
-      return {};
-    unsigned next = 0;
-    std::set<std::string> result;
-    for (auto part : parts) {
-      StringRef index = part;
-      unsigned n;
-      if (!index.consume_front(file) || index.getAsInteger(10, n) || n >= 256 ||
-          index != std::to_string(n) || (!result.empty() && n != next))
-        return {};
-      result.insert(part.str());
-      next = n + 1;
-    }
-    return result;
-  }
-  static bool pairReg(StringRef name) {
-    return name.starts_with("VGPR") && units(name).size() == 2;
+  static std::string alias(StringRef Reg) {
+    bool GPR = Reg.starts_with("W") || Reg.starts_with("X");
+    return ((GPR ? "X" : "Q") + Reg.drop_front()).str();
   }
   bool doubleRegister(StringRef Reg) const {
     return XLen && FPProgram && Reg.consume_front("F1") &&
            Reg.consume_back("_D") && Reg.size() == 1 && Reg[0] >= '0' &&
            Reg[0] <= '7';
   }
-  unsigned regWidth(StringRef Reg) const {
-    if (doubleRegister(Reg))
-      return 64;
-    if (XLen)
-      return XLen;
-    if (!gpu)
-      return aarch64Width(Reg);
-    if (Reg.ends_with("_LO16"))
-      return 16;
-    auto IDs = units(Reg);
-    return IDs.empty() ? (Reg.starts_with("X") ? 64 : 32) : 32 * IDs.size();
-  }
+  unsigned regWidth(StringRef Reg) const;
+  bool readLiveIns(const Graph &g, bool old, const O &block,
+                   const O *Interface, std::set<std::string> &live);
   A inputs, nodes, origins;
   bool Division = false, Vector = false, FPProgram = false;
   bool PacksLanes = false;

@@ -87,31 +87,6 @@ unsigned pointerWidth(StringRef Type, StringRef Layout) {
   return DL->isNonIntegralAddressSpace(AS) ? 0 : DL->getPointerSizeInBits(AS);
 }
 
-unsigned aarch64Width(StringRef Reg) {
-  unsigned Index;
-  if (Reg.size() < 2 || Reg.drop_front().getAsInteger(10, Index) ||
-      Index >= 32 || Reg.drop_front() != std::to_string(Index))
-    return 0;
-  if ((Reg[0] == 'W' || Reg[0] == 'X') && Index >= 8)
-    return 0;
-  switch (Reg[0]) {
-  case 'B':
-    return 8;
-  case 'H':
-    return 16;
-  case 'S':
-  case 'W':
-    return 32;
-  case 'D':
-  case 'X':
-    return 64;
-  case 'Q':
-    return 128;
-  default:
-    return 0;
-  }
-}
-
 static std::string normalizeMIR(StringRef Text) {
   std::string Result;
   while (!Text.empty()) {
@@ -444,10 +419,6 @@ static bool isFloatOperation(const O &Facts, const Node &N, bool ReadFP,
          N.op == "G_IMPLICIT_DEF" || N.op == "IMPLICIT_DEF" ||
          N.op == "G_FREEZE" || isOpaqueFunction(N.op) || isOpaqueEvent(N.op) ||
          convertedByte(N.op);
-}
-
-std::set<std::string> registerUnits(StringRef Name) {
-  return Scalar::units(Name);
 }
 
 // The part has the form of a function with a virtual interface, so it gets the

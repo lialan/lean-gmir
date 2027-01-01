@@ -20,6 +20,10 @@
 #include "llvm/TargetParser/Triple.h"
 
 namespace mir {
+static bool pairReg(StringRef name) {
+  return name.starts_with("VGPR") && registerUnits(name).size() == 2;
+}
+
 // An AArch64 bank says where the bits of a value are. The value has the width
 // of its LLT, and a COPY between banks keeps the bits. So a bank needs only
 // space for the value. GPR can also hold a pair of X registers (128 bits), but
@@ -138,115 +142,9 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
   if (flag(block, "eh") || !array(block, "succ").empty() ||
       !array(block, "pred").empty())
     return fail("control-flow");
-  auto Alias = [](StringRef Reg) {
-    bool GPR = Reg.starts_with("W") || Reg.starts_with("X");
-    return ((GPR ? "X" : "Q") + Reg.drop_front()).str();
-  };
-  std::set<std::string> live, lanes;
-  for (auto &v : array(block, "live")) {
-    auto &l = obj(v);
-    auto reg = str(l, "reg");
-    // A repeated full live-in names exactly the same physical register.
-    if (gpu && str(l, "lanes") == "18446744073709551615" && live.count(reg))
-      continue;
-    if (str(l, "lanes") != "18446744073709551615" || !live.insert(reg).second)
-      return fail("live-in lanes");
-    if (gpu) {
-      auto ids = units(reg);
-      if (ids.empty() || StringRef(reg).ends_with("_LO16"))
-        return fail("unsupported GPU input");
-      for (auto &p : ids)
-        if (!lanes.insert(p).second)
-          return fail("overlapping GPU live-ins");
-    } else if (XLen) {
-      if (FPProgram) {
-        if (!doubleRegister(reg))
-          return fail("unsupported RISC-V FP live-in");
-        continue;
-      }
-      if (ThreadPointer && reg == "X4")
-        continue;
-      if (reg.size() != 3 || !StringRef(reg).starts_with("X1") ||
-          reg[2] < '0' || reg[2] > '7')
-        return fail("unsupported RISC-V live-in");
-    } else {
-      // W and X alias each other. B, H, S, D and Q are views of a
-      // separate register file, even when the register number matches.
-      if (!aarch64Width(reg) || !lanes.insert(Alias(reg)).second)
-        return fail("unsupported or aliased AArch64 live-in");
-    }
-  }
-  // The RISC-V ABI reserves X4 for the thread pointer. Treat it as an
-  // arbitrary XLEN-bit input shared by both sides, even without a live-in.
-  if (ThreadPointer)
-    live.insert("X4");
-  if (Interface) {
-    // Every declared input exists on both sides, also without a reader.
-    for (unsigned I = 0; I < array(*Interface, "inputs").size(); ++I)
-      live.insert(str(obj(array(g.mi(I), "operands")[1]), "phys"));
-  } else if (!gpu && !XLen) {
-    // A tracked W live-in can accompany an X read. Quantify the entire
-    // read, leaving the upper bits unconstrained. Untracked lists can
-    // also omit inputs. Never split overlapping views into two ports.
-    bool Tracked = StringRef(str(f, "properties")).contains("TracksLiveness");
-    auto Declared = std::move(live);
-    live.clear();
-    lanes.clear();
-    for (const auto &[Name, Sites] : EntryReads) {
-      CurrentMI = Sites[old];
-      if (!aarch64Width(Name) || !lanes.insert(Alias(Name)).second)
-        return fail("unsupported or aliased AArch64 input");
-      if ((Tracked || !Declared.empty()) && !Declared.count(Name)) {
-        // A declared super-register supplies its low subregister. The
-        // entry still has a single view, shared by both sides.
-        bool Covered = false;
-        for (const auto &Reg : Declared)
-          Covered |= Alias(Reg) == Alias(Name) &&
-                     aarch64Width(Reg) > aarch64Width(Name);
-        if (Tracked && !Covered &&
-            (Name[0] != 'X' || !Declared.count("W" + Name.substr(1))))
-          return fail("unbound input");
-        UndeclaredBits |= !Covered;
-      }
-      live.insert(Name);
-    }
-    for (const auto &Name : Declared)
-      if (!lanes.count(Alias(Name)))
-        live.insert(Name);
-    CurrentMI.reset();
-  }
-  if (gpu) {
-    // LLVM may print a tuple as one live-in or its consecutive units.
-    // Preserve the actual COPY read, and reject any inconsistent view.
-    std::map<std::string, std::string> views;
-    live.clear();
-    // Keep a tuple intact on both sides even when the last read is
-    // removed on one side. A missing access may also eliminate its
-    // address live-in. Keep that input unconstrained in both programs,
-    // and still require all units on every side that actually reads it.
-    for (const auto &[Name, Sites] : EntryReads) {
-      CurrentMI = Sites[old];
-      auto pieces = units(Name);
-      if (pieces.empty())
-        return fail("unmodeled GPU register");
-      bool Absent = OneSidedRead && !Sites[old] &&
-                    llvm::none_of(pieces, [&](const auto &Part) {
-                      return lanes.count(Part);
-                    });
-      for (auto &part : pieces) {
-        if (!Absent && !lanes.count(part))
-          return fail("unbound GPU register");
-        auto [it, ok] = views.emplace(part, Name);
-        if (!ok && it->second != Name)
-          return fail("overlapping GPU views");
-      }
-      live.insert(Name);
-    }
-    CurrentMI.reset();
-    for (auto &part : lanes)
-      if (!views.count(part))
-        live.insert(part);
-  }
+  std::set<std::string> live;
+  if (!readLiveIns(g, old, block, Interface, live))
+    return false;
   std::map<unsigned, unsigned> width;
   std::map<unsigned, IntegerShape> Shapes;
   std::map<unsigned, StringRef> Banks;
@@ -693,7 +591,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
             return fail("unsupported scalar class use");
         if (SetPC && j == 0) {
           auto Reg = o.getString("phys");
-          if (!Reg || !Reg->starts_with("SGPR") || units(*Reg).size() != 2 ||
+          if (!Reg || !Reg->starts_with("SGPR") || registerUnits(*Reg).size() != 2 ||
               flag(o, "def") || flag(o, "debug") || flag(o, "implicit") ||
               !flag(o, "undef") || flag(o, "readsReg") ||
               flag(o, "internal") || flag(o, "earlyClobber") ||
@@ -1212,7 +1110,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
         // terminal write for aliases before reading its entry value.
         if (!AArch64 || a.size() != 1 || !aarch64Width(*Reg) ||
             !ports.count(Reg->str()) || llvm::any_of(writes, [&](const V &W) {
-              return Alias(*Reg) == Alias(*W.getAsString());
+              return alias(*Reg) == alias(*W.getAsString());
             }))
           return fail("exit observation");
         unsigned Port = ports.at(Reg->str());
@@ -1236,13 +1134,13 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
       bool Overwrite =
           FPProgram && !Vector && llvm::is_contained(writes, V(reg));
       if (gpu) {
-        auto ids = units(reg);
+        auto ids = registerUnits(reg);
         if (slot >= (memory ? 4u : 64u) || ids.empty())
           return fail("output register");
         for (const auto &Write : writes) {
           if (Overwrite && Write == reg)
             continue;
-          for (auto &Part : units(*Write.getAsString()))
+          for (auto &Part : registerUnits(*Write.getAsString()))
             if (ids.count(Part))
               return fail("overlapping output registers");
         }
@@ -1254,7 +1152,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
             (!AArch64 && (slot || (reg[0] != 'W' && reg[0] != 'X'))))
           return fail("AArch64 exit");
         for (const auto &Write : writes)
-          if (Alias(*Write.getAsString()) == Alias(reg))
+          if (alias(*Write.getAsString()) == alias(reg))
             return fail("overlapping output registers");
       }
       auto Shape = Shapes.at(r);
