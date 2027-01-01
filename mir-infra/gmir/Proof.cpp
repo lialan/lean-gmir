@@ -801,6 +801,12 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   const auto &Outputs = array(Dag, "outputs");
   if (Outputs.size() > 1 || arr(Outputs[0])[0] == arr(Outputs[0])[1])
     S << "  all_goals try exact Refines.refl _\n";
+  // The factors of a saturating product can have another order on the new side.
+  if (llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
+        return arr(Node)[0].getAsString()->contains("MULFIXSAT");
+      }))
+    S << "  all_goals try\n    within 50 (simp only [FixOp.value_comm]; exact "
+         "Refines.refl _)\n    done\n";
   // nuw G_ADD of a bit and itself is the condition of a pointer flag.
   if (llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
         const auto &Args = arr(arr(Node)[2]);

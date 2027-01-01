@@ -425,4 +425,10 @@ theorem FixOp.value_scale_zero {w : Nat} {op : FixOp} (mul : op.div = false) (ed
   simp only [FixOp.value, FixOp.rounded_scale_zero, FixOp.fits, fitsIn, Bool.false_and]
   cases edge <;> cases edge' <;> cases sat <;> simp <;> grind
 
+/-- The order of the factors of a product does not count, for each scale. -/
+theorem FixOp.value_comm {w : Nat} {signed sat : Bool} (scale : Nat) (edge : Bool) (a b : Value w) (r : Value 1) :
+    FixOp.value ⟨signed, false, sat⟩ scale edge a b r = FixOp.value ⟨signed, false, sat⟩ scale edge b a r := by
+  cases a <;> cases b <;> cases r <;>
+    simp [FixOp.value, FixOp.fits, FixOp.rounded, FixOp.ratio, Int.mul_comm]
+
 end GMIR
