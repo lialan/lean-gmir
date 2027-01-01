@@ -38,6 +38,16 @@ NOW_DECIDED = dict(
     no_format="PROVED",
     # G_ADD on <2 x f16> is legal MIR, and it adds the bits of each lane as integers. The new side inverts the bits.
     gap_integer_add="REFUTED")
+# The pairs that are open by time. Each is correct, and the product gives no verdict within its limits. The load of the host decides which
+# of the two rows of NO_VERDICT_IN_TIME the report has, so these pairs are not in native_gaps.json. Add a pair here only by its name, with
+# its entry in product-weaker.md and the time of a run that checks only this pair.
+BY_TIME = {
+    # W76: the search for a counterexample uses the time. UNKNOWN after 69 s alone. TIMEOUT in CI run 53184527172.
+    "test_divisions.Production": ("udiv_safe_divisor",),
+    # W52: three proof steps fail, and each one uses the time. UNKNOWN after 117 s alone. TIMEOUT in the same CI run.
+    "test_integer_flows.Wide": ("pieces_64",)}
+NO_VERDICT_IN_TIME = (("UNKNOWN", "kernel did not discharge the complete claim"),
+                      ("TIMEOUT", "time limit of a Lean process: increase it with --lean-seconds"))
 LISTED = json.loads((Path(__file__).resolve().parent / "native_gaps.json").read_text())
 # The text of the theorem of each verdict about a function. A proof is about each entry state, or about each one that the entry
 # contract permits. A counterexample is an entry state that the contract permits, and that can keep the facts of the results.
@@ -379,5 +389,11 @@ class Gaps:
 
     def test_each_pair_without_a_verdict_is_listed(self):
         name = f"{type(self).__module__.removeprefix('tests.')}.{type(self).__qualname__}"
-        if self.gaps != gaps(name):
-            self.fail(f"native_gaps.json must have\n{json.dumps({name: listing(self.gaps)}, indent=1)}")
+        by_time = BY_TIME.get(name, ())
+        for pair in by_time:
+            with self.subTest(pair):
+                # A pair with a verdict is not in `gaps`.
+                self.assertIn(self.gaps.get(pair), NO_VERDICT_IN_TIME, self.rows[pair])
+        found = {n: gap for n, gap in self.gaps.items() if n not in by_time}
+        if found != gaps(name):
+            self.fail(f"native_gaps.json must have\n{json.dumps({name: listing(found)}, indent=1)}")
