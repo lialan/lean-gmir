@@ -551,6 +551,14 @@ These limits also apply:
   `UNSUPPORTED`, because LLVM does not specify the rounding.
 - **Frame.** No stack objects, no calls, no tail calls, no variable arguments. One
   exception is a local value proof, which does not give a verdict for the function.
+- **Scalar width.** At most 2048 bits in an AMDGPU function, for example `s512` and
+  `s1024`, and at most 256 bits for other targets. One access to memory has at most
+  256 bits in each lane. A wide scalar is one value with one poison state. Lean can
+  reach its time limit for a wide scalar with arithmetic on many parts, and the
+  result is then `UNKNOWN` or `TIMEOUT`.
+- **Failed passes.** If a pass cannot change a function completely, LLVM sets the property
+  `FailedISel`, for example for `unable to legalize instruction`. Such a function is no
+  result of the pass, and LLVM does not use it. So it is always `UNSUPPORTED`.
 - **Fixed vectors.** 2 to 64 lanes for each register, at most 256 lanes in all
   live-in registers and at most 128 result lanes. The tool finds lanes that do
   the same calculation, proves that calculation one time, and Lean applies the
@@ -585,7 +593,8 @@ These limits also apply:
   between pointers in one address space. `G_PTRMASK` has no vector form.
   `G_ADDRSPACE_CAST` is `UNSUPPORTED`, because its result depends on the target.
   For a non-integral address space, the reason is
-  `non-integral pointer in address space` and the number.
+  `non-integral pointer in address space` and the number. An integral pointer
+  from a `G_IMPLICIT_DEF` has arbitrary bits, the same as an integer.
 - **Flags of `G_PTR_ADD`.** `nuw` has its full meaning, the same as `nuw` on `G_ADD`: the result is poison if the
   unsigned sum of the address and the offset wraps. A function with floating-point operations refuses it. `nusw` and `inbounds` have a model for one pointer in a function
   with one block and without a memory access, a call, an undefined value or a virtual interface. `inbounds` also has a model for
@@ -600,7 +609,12 @@ These limits also apply:
 - **Address spaces in memory.** Loads and stores have a model for the AMDGPU
   address spaces 0, 1, 3, 4 (loads only) and 5, and for the AArch64 address space
   0. If a function has a load or a store, a pointer in a different address space
-  gives `UNSUPPORTED`.
+  gives `UNSUPPORTED`. The exception is a pointer that an AMDGPU function only stores.
+- **Pointers as stored values.** An AMDGPU function can store an integral pointer or a vector
+  of them if it comes from a VGPR, has no register bank and has no other use than `G_STORE`,
+  `G_BITCAST` or `G_PTRTOINT`. The model stores the bits of the pointer and no provenance.
+  The store must have all bits of the pointer. A pointer that is also an address
+  cannot be a stored value.
 - **Flat memory with local or private memory.** A flat pointer (address space 0) can
   name the same byte as a local (3) or private (5) pointer. The model has no
   statement about such an alias. If the two functions together access address space
@@ -1154,6 +1168,8 @@ selects this form if all of these conditions hold:
 
 - Both functions have one block.
 - One side has one load or one store. The other side has two or more accesses of the same kind, and each one is smaller.
+  Or each side has one store of the same bytes, and the stored values have different numbers of lanes, for example `s64` and
+  `<2 x s32>`.
 - Each address of these accesses is one pointer plus constants (`G_PTR_ADD`, `G_CONSTANT`), and the constants differ. A `COPY` of an
   address between virtual registers is `UNSUPPORTED`.
 - The usual model gives `UNSUPPORTED`.
