@@ -500,9 +500,25 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       unsigned Start;
       require(!obj(ops.back()).getString("imm")->getAsInteger(10, Start),
               "vector offset");
+      unsigned Src = num(obj(ops[1]), "vreg");
+      if (g.nodes[i].op == "G_EXTRACT" && Shapes.at(Src).Count == 1) {
+        unsigned Bits = width.at(Src), Input = reg.at(Src);
+        if (Start) {
+          unsigned Amount = insts.size();
+          insts.push_back(A{i, 32, Amount, "G_CONSTANT",
+                            A{V(A{"lit", 32, utohexstr(Start)})}});
+          insts.push_back(A{i, Bits, Amount + 1, "G_LSHR",
+                            A{A{"read", Bits, Input}, A{"read", 32, Amount}}});
+          Input = Amount + 1;
+        }
+        reg.emplace(Reg, insts.size());
+        insts.push_back(A{i, Shape.Width, insts.size(), "G_TRUNC",
+                          A{V(A{"read", Bits, Input})}});
+        continue;
+      }
       if (g.nodes[i].op == "G_EXTRACT" || g.nodes[i].op == "G_INSERT")
         Start /= Shape.Width;
-      unsigned Base = reg.at(num(obj(ops[1]), "vreg"));
+      unsigned Base = reg.at(Src);
       bool Insert = ops.size() == 4;
       if (!Insert)
         Base += Start;

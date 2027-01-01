@@ -83,10 +83,14 @@ class ExtractPlan(unittest.TestCase):
         other = "$vgpr1 = COPY %b(i32)"
         different = [*header, "%a:_(i32) = G_ZEXT %lo(i31)", "%m:_(i32) = G_CONSTANT i32 -2147483648",
                      "%b:_(i32) = G_OR %a, %m", output, other]
-        cases["shared"] = [*source, other.replace("%b", "%a")], different, REFUTED
+        # The high bit can differ between uses of ANYEXT, but not between copies of the input.
+        shared = [output, other.replace("%b", "%a")]
+        cases["shared"] = [*header, choose, *shared], different, "UNKNOWN"
+        cases["defined_shared"] = [header[0], *(s.replace("%a", "%x") for s in shared)], different, REFUTED
         cases["independent"] = [*header, choose, choose.replace("%a", "%b"), output, other], different, PROVED
         with tempfile.TemporaryDirectory() as tmp:
             rows, _ = run_pairs(Path(tmp) / "extract", cases)
+            self.assertIn("G_ANYEXT", rows["shared"]["reason"])
             for name, (_, _, expected) in cases.items():
                 with self.subTest(name=name):
                     self.assertEqual(rows[name]["status"], expected, rows[name]["function"])

@@ -1759,6 +1759,18 @@ struct Scalar {
           Lanes.push_back(arr(arr(Src)[1])[*K % N]);
         }
         ref = A{"lanes", std::move(Lanes)};
+      } else if (n.op == "G_EXTRACT" && a.size() == 3 && x.get("vreg") &&
+                 Shapes.at(num(x, "vreg")).Count == 1) {
+        unsigned Src = num(x, "vreg"), Bits = width.at(Src), Start;
+        auto Offset = obj(a[2]).getString("imm");
+        if (Count != 1 || w >= Bits || !values.count(Src) || !Offset ||
+            Offset->getAsInteger(10, Start) || Start > Bits - w)
+          return fail("scalar extract shape or range");
+        ref = values.at(Src);
+        if (Start)
+          ref = appendScalar(nodes, "G_LSHR", A{Bits},
+                             A{ref, Literal(32, Start)});
+        ref = appendScalar(nodes, "G_TRUNC", A{w}, A{ref});
       } else if (n.op == "G_EXTRACT" || n.op == "G_INSERT" ||
                  n.op == "G_EXTRACT_SUBVECTOR" ||
                  n.op == "G_INSERT_SUBVECTOR") {
