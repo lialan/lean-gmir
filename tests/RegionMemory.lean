@@ -85,16 +85,16 @@ example (C : MemoryContract) : ∃ m, C.Entry m := ⟨_, entryMemory_entry C [] 
 
 -- A 32-aligned address with exactly 24 readable bytes. This is a permission
 -- countermodel, independent of the stricter witness policy for AMDGPU.
-private def extent (n : Nat) : MemoryState where
+private def readable (n : Nat) : MemoryState where
   bytes _ _ := .val 0
   access _ a := if 32 ≤ a ∧ a < 32 + n then 1 else 0
 
-example (view : Nat) : (extent 24).allows 1 view 32 24 = true ∧
-    (extent 24).allows 1 view 32 32 = false := by
+example (view : Nat) : (readable 24).allows 1 view 32 24 = true ∧
+    (readable 24).allows 1 view 32 32 = false := by
   constructor <;> rfl
 
-example (view : Nat) : (extent 32).allows 1 view 32 (24 + 8) = true :=
-  ((extent 32).allows_suffix 1 view 32 24 8 rfl).mpr rfl
+example (view : Nat) : (readable 32).allows 1 view 32 (24 + 8) = true :=
+  ((readable 32).allows_suffix 1 view 32 24 8 rfl).mpr rfl
 
 -- A sublist suffices, but retained facts may also be reordered or repeated.
 example : retained [1, 3] [1, 2, 3] = true := by decide +kernel

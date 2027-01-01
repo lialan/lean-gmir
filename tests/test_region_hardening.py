@@ -1,4 +1,5 @@
 """A function with a wrong operand list does not stop the comparison of the other functions."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
