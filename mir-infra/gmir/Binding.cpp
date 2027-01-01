@@ -3085,7 +3085,7 @@ std::string lowerFloatPart(const V &Side, O &Program,
     // Lowering::classify checks the mode that a minimum or maximum needs.
     if (N.op == "G_PTR_ADD" || N.op == "G_MUL" || N.op == "G_ASHR" ||
         N.op == "G_INTTOPTR" || N.op == "G_PTRTOINT" ||
-        !fpExtreme(N.op).empty())
+        !fpExtreme(N.op).empty() || isIntegerFlowOperation(N.op))
       continue;
     if (isDivision(N.op) || !isFloatOperation(G.facts, N, /*ReadFP=*/false,
                                               /*Selection=*/false,
@@ -3236,7 +3236,9 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
         if (fpEnvironment(*Side, str(P.identity, "fn")) != V(Environment))
           return gap("unsupported floating-point environment");
   }
-  if (gpu && !Interface && (needsFloatFlow(old) || needsFloatFlow(now)))
+  if (gpu && !Interface &&
+      (needsFloatFlow(old) || needsFloatFlow(now) ||
+       (isIntegerFlow(old) && isIntegerFlow(now))))
     Flow = llvm::all_of(ArrayRef<const O *>{&a, &b}, [&](const O *Side) {
       return fpEnvironment(*Side, str(P.identity, "fn")) == V("ieee-preserve");
     });

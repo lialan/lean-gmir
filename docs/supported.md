@@ -490,7 +490,7 @@ if the full function is in one of these profiles:
 
 | Target | Supported before instruction selection |
 | --- | --- |
-| AMDGPU with a `gfx` CPU | One block with integer and floating-point operations, some loads and stores, some fixed vectors, and a small number of intrinsics. More than one block with [floating-point operations](#floating-point-functions-with-blocks-loads-or-stores). Without them, more than one block only for `gfx1250` with Wave32, or for one supported branch pattern. |
+| AMDGPU with a `gfx` CPU | One block with integer and floating-point operations, some loads and stores, some fixed vectors, and a small number of intrinsics. More than one block with [floating-point operations](#floating-point-functions-with-blocks-loads-or-stores), or with [only integer operations and without a loop](#integer-functions-with-more-than-one-block). Other functions with more than one block only for `gfx1250` with Wave32, or for one supported branch pattern. |
 | AArch64 | One block with integer operations, fixed vectors in NEON registers, floating-point comparisons, minimum and maximum, and stores. |
 | RISC-V, 32-bit and 64-bit | One block with integer operations, some floating-point operations, and one pattern for scalable vector insertion. |
 | X86, ARM, MIPS | The tool can read the MIR, but there is no profile. Each changed function is `UNSUPPORTED`, and the reason starts with `no semantic profile for the target triple`. |
@@ -1354,6 +1354,25 @@ limits apply:
 - A register with a class or a bank gives `UNSUPPORTED`.
 - The search for a counterexample runs at most as many blocks as the function has. A block that runs two times counts
   two times. So a wrong change that only a later iteration of a loop shows is usually `UNKNOWN`.
+- The last block can end without a return. Then the function ends there, as for a function with one block. The claim
+  compares the physical registers that the last block writes.
+- `S_SETPC_B64` is an exit if its block has no successor. The claim is about the executions that leave the function at this
+  instruction. It says nothing about the code at the target. It compares the target and each physical register that the
+  block writes. An `undef` target is a free choice, and both sides must name the same register. If the block has a
+  successor, or if the target is a physical register that the block does not write, the result is `UNSUPPORTED`.
+
+### Integer functions with more than one block
+
+These rules are for [real LLVM MIR](#input-form-2-real-llvm-mir) for AMDGPU. A function with only integer operations can have
+branches and `G_PHI`. If no other profile accepts the function, these limits apply, and the limits of the section above for
+blocks, registers and the denormal mode:
+
+- The function has no loop, no load, no store, no call and no intrinsic. Each block is reachable.
+- A pass can replace the operations of a block by other ones. The proof has one rule for each block. It uses only the
+  values that the two sides have in common at the start of the block. A pass that splits a `G_PHI` into parts gets no proof,
+  and the verdict is `UNKNOWN`.
+- The condition of `G_BRCOND` has one bit.
+- The function ends with `S_ENDPGM`, `SI_RETURN` or `S_SETPC_B64`, or at the end of the last block.
 
 ### Fast-math flags
 

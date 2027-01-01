@@ -90,6 +90,8 @@ class Lowering {
     std::optional<unsigned> Condition;
     std::vector<std::pair<std::string, unsigned>> Writes;
     std::optional<unsigned> Return;
+    // The last block can end the function without a return.
+    bool End = false;
   };
   std::vector<Block> Blocks;
   // The position of a block in the function, for its number.
@@ -142,6 +144,7 @@ class Lowering {
   bool classify();
   bool access(unsigned I, A &Row, unsigned Before);
   bool lower(const Part &P, A Observations, StringRef Tag, O &Result);
+  static bool target(const A &Ops, const Block &Info, std::string &Tag);
   void findUses();
   bool runsLater(unsigned I, unsigned J) const;
   std::string openReason() const;
@@ -165,8 +168,8 @@ bool Lowering::registers() {
     const auto &R = obj(Item);
     unsigned Reg = num(R, "vreg");
     if (field(R, "class") != V(nullptr) || field(R, "bank") != V(nullptr))
-      return fail("a register class or bank in a function with floating-point "
-                  "operations and with blocks or memory");
+      return fail("a register class or bank in a function with more than one "
+                  "block, a load or a store");
     IntegerShape Shape;
     if (const auto *Ptr = R.getObject("pointer")) {
       if (!flag(*Ptr, "integral") || Ptr->get("lanes"))
@@ -213,6 +216,13 @@ bool Lowering::classify() {
     const auto &MI = G.mi(I);
     const auto &Ops = operands(I);
     auto &B = Blocks[Position.at(N.bb)];
+    // An indirect branch, a terminator and a barrier (SOPInstructions.td). The
+    // successors of a block are its complete control flow. So the branch leaves
+    // the function if there is none, and it can go to a block if there is one.
+    bool Leaves = N.op == "S_SETPC_B64";
+    if (Leaves && !array(obj(List[Position.at(N.bb)]), "succ").empty())
+      return fail("S_SETPC_B64: an indirect branch without a resolved target",
+                  I);
     if (B.Return || (!B.Targets.empty() && N.op != "G_BR"))
       return fail("unexpected terminator", I);
     if (MI.get("opaque") || isApproximate(MI))
@@ -223,11 +233,12 @@ bool Lowering::classify() {
                             "bundleSucc", "mayRaiseFPException"})
       if (flag(MI, Key) && N.op != "S_ENDPGM")
         return fail("unexpected effect of " + N.op, I);
-    for (const auto &Operand : Ops) {
+    for (auto [K, Operand] : llvm::enumerate(Ops)) {
       const auto &Arg = obj(Operand);
       if (!Arg.get("def"))
         continue;
-      if (Arg.get("noreg") || num(Arg, "sub") || flag(Arg, "undef") ||
+      bool Undefined = flag(Arg, "undef") && !(Leaves && !K && Arg.get("phys"));
+      if (Arg.get("noreg") || num(Arg, "sub") || Undefined ||
           flag(Arg, "internal") || flag(Arg, "earlyClobber") ||
           Arg.get("tiedTo"))
         return fail("unsupported operand of " + N.op, I);
@@ -251,8 +262,8 @@ bool Lowering::classify() {
       B.Targets.push_back(Position.at(num(obj(Ops.back()), "block")));
       continue;
     }
-    if (flag(MI, "return")) {
-      if (N.op != "S_ENDPGM" && N.op != "SI_RETURN")
+    if (flag(MI, "return") || Leaves) {
+      if (N.op != "S_ENDPGM" && N.op != "SI_RETURN" && !Leaves)
         return fail("unsupported return", I);
       B.Return = I;
       continue;
@@ -322,6 +333,12 @@ bool Lowering::classify() {
     }
   for (unsigned B = 0; B < Blocks.size(); ++B) {
     auto &Info = Blocks[B];
+    // A function with one block has the same exit (Program.cpp): a caller sees
+    // the physical registers that the block writes.
+    Info.End = !Info.Return && Info.Targets.empty() && B + 1 == Blocks.size() &&
+               array(obj(List[B]), "succ").empty();
+    if (Info.End)
+      continue;
     if (Info.Return) {
       if (!Info.Targets.empty())
         return fail("unexpected terminator", *Info.Return);
@@ -577,7 +594,7 @@ bool Lowering::lower(const Part &P, A Observations, StringRef Tag, O &Result) {
         return fail("more than 256 input lanes of a part");
   auto &Insts = *Program.getArray("insts");
   if (Insts.size() > 128)
-    return fail("floating-point lane limit");
+    return fail("more than 128 operations on lanes in a part of a block");
   for (auto &Step : Insts) {
     auto &MI = *Step.getAsArray();
     if (auto It = Rename.find(integer(MI[2])); It != Rename.end())
@@ -768,6 +785,28 @@ std::string Lowering::openReason() const {
   return {};
 }
 
+// The claim is about the executions that leave the function at S_SETPC_B64. The
+// two sides must go to the same address, so the tag has the register:
+// * An undefined target is a free choice on each side, as for
+//   S_SETPC_B64_return. No other value depends on it, so for each choice of the
+//   new side the old side can have the same one.
+// * The block must write a target with a value. Then it is an observation,
+//   because this exit observes each register that the block writes.
+bool Lowering::target(const A &Ops, const Block &Info, std::string &Tag) {
+  if (Ops.empty())
+    return false;
+  const auto &Arg = obj(Ops[0]);
+  auto Phys = Arg.getString("phys");
+  if (!Phys || flag(Arg, "def") || flag(Arg, "implicit") ||
+      registerUnits(*Phys).size() != 2)
+    return false;
+  bool Undefined = flag(Arg, "undef");
+  Tag += (Undefined ? " undef " : " ") + Phys->str();
+  return Undefined || llvm::any_of(Info.Writes, [&](const auto &Write) {
+           return Write.first == *Phys;
+         });
+}
+
 bool Lowering::run(O &Result) {
   if (!registers() || !classify())
     return false;
@@ -799,10 +838,11 @@ bool Lowering::run(O &Result) {
           !access(Item.Index, Accesses[Item.Index], Info.Items[K - 1].Index))
         return false;
     O Jump;
-    if (Info.Return) {
-      const auto &Ops = operands(*Info.Return);
+    if (Info.Return || Info.End) {
+      static const A None;
+      const auto &Ops = Info.End ? None : operands(*Info.Return);
       auto &R = Returns[B];
-      R.Tag = G.nodes[*Info.Return].op;
+      R.Tag = Info.End ? "fallthrough" : G.nodes[*Info.Return].op;
       unsigned Loc = FirstEntry + 257;
       auto Observe = [&](unsigned Reg, StringRef Name) {
         if (!isLiteral(Reg))
@@ -815,26 +855,34 @@ bool Lowering::run(O &Result) {
           R.Observations.push_back(A{Shape.Width, Loc++});
         }
       };
-      bool End = R.Tag == "S_ENDPGM";
+      bool End = R.Tag == "S_ENDPGM", Leaves = R.Tag == "S_SETPC_B64";
       if (End && (Ops.empty() || obj(Ops[0]).getString("imm") != "0"))
         return fail("unsupported return", *Info.Return);
+      if (Leaves && !target(Ops, Info, R.Tag))
+        return fail("S_SETPC_B64: unsupported target", *Info.Return);
+      // The first operand is not an output.
+      unsigned First = End || Leaves;
       if (Info.Writes.empty()) {
-        for (unsigned K = End; K < Ops.size(); ++K) {
+        for (unsigned K = First; K < Ops.size(); ++K) {
           auto Reg = reg(Ops[K]);
           if (!Reg)
             return fail("unsupported return operand", *Info.Return);
-          std::string Name = "virtual" + std::to_string(K - End);
+          std::string Name = "virtual" + std::to_string(K - First);
           if (const auto *Ptr = Registers.at(*Reg)->getObject("pointer"))
             Name += ".p" + std::to_string(num(*Ptr, "addressSpace"));
           Observe(*Reg, Name);
         }
       } else {
         std::set<std::string> Used, Written;
-        for (unsigned K = End; K < Ops.size(); ++K)
+        for (unsigned K = First; K < Ops.size(); ++K)
           Used.insert(obj(Ops[K]).getString("phys").value_or("").str());
         for (const auto &[Name, Reg] : Info.Writes)
           Written.insert(Name);
-        if (Used != Written)
+        // The code at the target of S_SETPC_B64 can read each register, also
+        // one that is not an operand.
+        if (Leaves)
+          Used.insert(Written.begin(), Written.end());
+        if (!Info.End && Used != Written)
           return fail("different return operands and output registers",
                       *Info.Return);
         // The order of the copies has no meaning.
@@ -843,7 +891,7 @@ bool Lowering::run(O &Result) {
           Observe(Reg, Name);
       }
       if (Loc > FirstEntry + 512)
-        return fail("more than 255 output lanes", *Info.Return);
+        return fail("more than 255 output lanes", Info.Return);
       Jump["return"] = R.Tag;
     } else {
       A Targets;
@@ -984,11 +1032,10 @@ V bindFloatFlow(const Graph &Old, const Graph &Now, bool &New,
     return std::pair(Jump.getString("return"), std::move(Targets));
   };
   if (Before.size() != After.size())
-    return Gap("different control flow next to a floating-point operation");
+    return Gap("different control flow");
   for (auto [L, R] : llvm::zip_equal(Before, After))
     if (Shape(L) != Shape(R))
-      return Gap("different control flow or return registers next to a "
-                 "floating-point operation");
+      return Gap("different control flow or return registers");
   unsigned Count = Before.size();
   std::string Exit;
   for (const auto &Block : Before)

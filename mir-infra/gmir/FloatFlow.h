@@ -16,6 +16,26 @@ inline bool isFloatFlow(const O &Binding) {
 bool hasFlaggedPhi(const Graph &G);
 // True for a function that needs this model.
 bool needsFloatFlow(const Graph &G);
+// IntegerFlow.cpp. True for a function with only integer operations and with
+// more than one block, without a cycle and without an access.
+bool isIntegerFlow(const Graph &G);
+// An integer operation that a part of such a function can have.
+bool isIntegerFlowOperation(StringRef Op);
+// One local rule for each block, and the pairs of registers at the start of
+// each block. There is no value if the blocks have no such proposal.
+struct FlowRegion {
+  A Needs, Inputs, Outputs, After;
+  O Rule;
+};
+// The program and the jump of a block on the two sides.
+struct FlowCode {
+  const O *Program[2], *Jump[2];
+};
+std::optional<std::vector<FlowRegion>>
+planFlowRegions(ArrayRef<FlowCode> Blocks);
+// The proof of beforeP.Refines contract afterP from these rules.
+void emitFlowRegions(raw_ostream &OS, ArrayRef<FlowCode> Blocks,
+                     const std::vector<FlowRegion> &Regions);
 // \p New and \p At give the side and the instruction of a missing feature.
 V bindFloatFlow(const Graph &Old, const Graph &Now, bool &New,
                 std::optional<unsigned> &At);

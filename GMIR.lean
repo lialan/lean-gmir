@@ -195,6 +195,7 @@ import GMIR.Opaque
 import GMIR.Licence
 import GMIR.Match
 import GMIR.MatchFlow
+import GMIR.BlockRegion
 import GMIR.Reassoc
 import GMIR.Permit
 import GMIR.PermitFlow
