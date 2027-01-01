@@ -256,7 +256,8 @@ std::optional<ExpandedPair> expandPointerFlags(const Pair &P,
                                                const O &Analysis);
 // The pair with the form that keeps each access at its place, if one side has
 // one load or store, and the other side has smaller accesses of the same kind
-// at one pointer plus constants. This only selects the claim: dividedOK in
+// at one pointer plus constants. Also if each side has one load, and the new
+// one reads no other byte. This only selects the claim: dividedOK in
 // GMIR/MemorySplit.lean checks the bytes, the alignment and the values. With
 // `inbounds` on a sum, the claim has the object of the pointer, see
 // GMIR/MemoryObjects.lean.
