@@ -173,6 +173,8 @@ def branched(operand):
 
 
 WRONG = add(1), add(2)
+ADDRESS = (["liveins: $vgpr0_vgpr1", "%0:_(p0) = COPY $vgpr0_vgpr1", "%1:_(p0) = G_GLOBAL_VALUE @flat",
+            "%2:_(i1) = G_ICMP intpred(eq), %0(p0), %1", "%9:_(i32) = G_ZEXT %2(i1)", *RETURN], ["%9:_(i32) = G_CONSTANT i32 0", *RETURN])
 EQUAL = add(1), [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_ADD %1, %0", *RETURN]
 NULL = ([*WORD, "%1:_(i32) = G_CONSTANT i32 0", "%2:_(i1) = G_ICMP intpred(eq), %0(i32), %1", "%9:_(i32) = G_ZEXT %2(i1)", *RETURN],
         [*WORD, "%9:_(i32) = G_CONSTANT i32 0", *RETURN])
@@ -660,10 +662,13 @@ CASES = {
     "kind_loaded": ("i32", "i32 %x, ptr addrspace(1) %p", "", WRONG, N, FINE),
     "kind_new": ("i32", "i32 %x, ptr addrspace(1) %p", "", EQUAL, N, "only the target side has a fact of the LLVM IR that the tool does not use: " + FINE),
     "kind_both": ("i32", "i32 %x, ptr addrspace(1) %p", "", EQUAL, P, None),
-    # A write can give poison only to a load that can execute after it.
+    # If this row gets a claim, examine isCallerMemory in IRFacts.cpp again. Its reason needs that the address of a global has no model.
+    "kind_address": ("i32", "ptr %p", "", ADDRESS, U, "requires single-block effect-free SSA"),
+    # A write can give poison only to a load that can execute after it. If the value is defined, the branch is no fact against a proof.
+    "write_new": ("i32", "i32 %x, ptr addrspace(5) %p", "", EQUAL, P, None),
     **{f"write_{x}": ("i32", "i32 %x, ptr addrspace(5) %p", "", WRONG, *want) for x, want in dict(
         after=(R, None), next=(R, None), loop_after=(R, None), atomic=(R, None), before=(N, BRANCHED), arm=(N, BRANCHED), loop=(N, BRANCHED),
-        volatile=(N, BRANCHED), atomic_before=(N, "an atomic operation on a value that can be poison or undef in the LLVM IR")).items()},
+        volatile=(N, BRANCHED), fence=(N, BRANCHED), atomic_before=(N, "an atomic operation on a value that can be poison or undef in the LLVM IR")).items()},
 }
 
 
@@ -702,7 +707,7 @@ BODIES = {
     "kind_exchange": "%a = cmpxchg ptr addrspace(1) %p, i8 1, i8 2 seq_cst seq_cst, align 1, !amdgpu.no.fine.grained.memory !{}",
     "kind_load": "%a = load i8, ptr addrspace(1) %p, !amdgpu.no.fine.grained.memory !{}",
     **dict.fromkeys(("kind_new", "kind_new_wrong"), [FINE_BYTE.format(" addrspace(1)", "%p").split(", !")[0], FINE_BYTE.format(" addrspace(1)", "%p")]),
-    "premise_kind": FINE_BYTE.format("", "%p"),
+    **dict.fromkeys(("premise_kind", "kind_address"), FINE_BYTE.format("", "%p")),
     "kind_global": FINE_BYTE.format("", "@flat"),
     "kind_private": FINE_BYTE.format(" addrspace(5)", "%p"),
     "kind_byref": FINE_BYTE.format(" addrspace(1)", "%p"),
@@ -715,6 +720,8 @@ BODIES = {
     "write_arm": f"%c = icmp eq i32 %x, 0\n    br i1 %c, label %s, label %l\n  s:\n    {STORE_P}\n    br label %l\n  l:\n    {BYTE_P}\n    {TEST_B}\n    {POISON.format('%d')}",
     "write_loop": f"br label %l\n  l:\n    {BYTE_P}\n    {TEST_B}\n    {STORE_P}\n    br i1 %d, label %l, label %e\n  e:\n    ret i32 %x\n  end:",
     "write_volatile": f"{BYTE_P.replace('load', 'load volatile')}\n    {TEST_B}\n    {POISON.format('%d')}",
+    "write_fence": f"fence seq_cst\n    {BYTE_P}\n    {TEST_B}\n    {POISON.format('%d')}",
+    "write_new": ["", f"{BYTE_P}\n    {STORE_P}\n    {TEST_B}\n    {POISON.format('%d')}"],
     "write_atomic_before": f"{STORE_P}\n    {BYTE_P}\n    %a = atomicrmw add {SPACE} %p, i8 %b seq_cst, align 1",
     "assume_load": f"%a = load i32, {SPACE} %p\n    " + LIMITED.format("%a"),
     "assume_argument": LIMITED.format("%x"),

@@ -746,10 +746,14 @@ The tool can show that a value is defined in these cases:
 
 - It is an argument, a constant without `undef` and `poison`, the address of a global variable or of an `alloca`, or the result of `freeze`.
 - It is a load through an argument, and no instruction that writes to memory can execute before it. Such an instruction is before the load in its block,
-  or in a block from which the block of the load can be reached, also through the edge of a loop. A volatile or ordered load does not count. The type is a scalar or a vector that fills its bytes. The local
+  or in a block from which the block of the load can be reached, also through the edge of a loop. A `fence` and a call that can write to memory are also
+  such instructions. A volatile or ordered load does not count. The type is a scalar or a vector that fills its bytes. The local
   and private memory of a kernel or a shader does not count, because its first bytes are undefined.
 - It is the result of an operation that cannot give `poison` for defined operands, and each operand is defined. A flag such as `nuw` or `inbounds`, a shift by
   an amount that is not a small constant, `fptosi`, `fptoui`, `addrspacecast`, and the result of a call of another function do not satisfy this.
+
+If the tool can show that the value is defined, the instruction that needs it is no fact at all. So it does not prevent a proof either if only the new
+side has it.
 
 The tool can show that a pointer in address space 0 is not null in these cases:
 
@@ -781,6 +785,8 @@ of another device. `!amdgpu.no.fine.grained.memory` excludes fine-grained memory
   device, with the same addresses and bytes, and the two facts are true in that execution.
 - This reason does not apply to a global variable, because the loader selects its memory. It also does not apply to a `byref` argument, to a pointer that the
   function loads, or to another address space. There the facts are open.
+- The facts are also open for a `select` or `phi` of two arguments, for a `freeze` of an argument and for a cast of an argument from one address space
+  to another. The same reason applies to these forms, but the tool does not examine them.
 - A proof says something about each execution. So the facts prevent a proof if only the new side has them.
 
 #### The size and the alignment of an access

@@ -1987,6 +1987,11 @@ struct Reader {
   // counterexample, all memory of the caller can be coarse-grained memory of
   // this device, and then each of these facts is true. The loader selects the
   // memory of a global variable, and the host that of a byref argument.
+  // This needs that no claim has the address of a global variable. With such
+  // an address, a counterexample could need a pointer that is equal to it, and
+  // the caller does not select that memory. Today each AMDGPU function with a
+  // G_GLOBAL_VALUE is UNSUPPORTED. gmir validate accepts one for AArch64, but
+  // it does not use these facts.
   static bool isCallerMemory(const Instruction &I) {
     const Value *Base = getLoadStorePointerOperand(&I);
     if (const auto *Update = dyn_cast<AtomicRMWInst>(&I))
