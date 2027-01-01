@@ -554,6 +554,9 @@ O bindRewriteFunctions(const Options &Opt, StringRef Text, bool Reverse) {
     else
       Binding = Bind(P.now, P.old);
   }
+  // The reader of a rewrite refuses such a flag, so this is a second check.
+  if (auto Flag = obj(Binding).getString("ignoredFlag"))
+    return O{{"reason", ("unsupported flag " + *Flag).str()}};
   // The certificate of a rewrite has one program pair.
   if (obj(Binding).get("undefinedUses"))
     return O{{"reason", "the LLVM readings of an undefined value differ: " +

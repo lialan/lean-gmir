@@ -22,9 +22,7 @@ A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
   bool Plain = Widths.size() == 1 && !num(MI, "flags");
   A Values;
   // A flag without a model can make the result poison. Do not drop it.
-  if (num(MI, "flags") &&
-      (Code.empty() ||
-       (Op == "G_OR" && (num(MI, "flags") & MachineInstr::FmNoNans))))
+  if (num(MI, "flags") && (Code.empty() || !unmodeledFlags(MI).empty()))
     unsupportedRewrite(("unsupported standalone flags on " + Op).str());
   if (Op == "G_BITCAST") {
     requireModel(Plain && Groups.size() == 1, "unsupported vector bitcast");

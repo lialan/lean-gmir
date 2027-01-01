@@ -3176,13 +3176,10 @@ std::optional<ExpandedPair> expandShortPointers(const Pair &P,
   return Result;
 }
 
-// The analysis of the same functions after splitUndefined. The pairs of the
-// context keep their instructions, and the checker makes the rest again.
-static O moveAnalysis(const O &Analysis, const Pair &P,
-                      const std::map<unsigned, unsigned> (&Moved)[2]) {
-  // An interface has no analysis.
-  if (!Analysis.get("search"))
-    return Analysis;
+// Make the analysis of a pair again from pairs of its context. The pairs that
+// do not fit are left out, and the checker makes the rest.
+static O remakeAnalysis(const Pair &P,
+                        ArrayRef<std::pair<unsigned, unsigned>> Aligned) {
   Graph Old(P.old), New(P.now);
   unsigned Work = searchWork(Old, New);
   if (Work > SearchOptions().budget)
@@ -3194,19 +3191,44 @@ static O moveAnalysis(const O &Analysis, const Pair &P,
   auto Observed =
       canAlign(Old, New, Work) ? observationPairs(Old, New) : Context();
   Context Pairs;
-  for (const auto &Item : array(Analysis, "context")) {
-    auto I = Moved[0].find(integer(arr(Item)[0]));
-    auto J = Moved[1].find(integer(arr(Item)[1]));
-    if (I == Moved[0].end() || J == Moved[1].end())
-      continue;
-    const auto &X = Old.nodes[I->second], &Y = New.nodes[J->second];
-    auto Event = Observed.find(I->second);
-    if ((Event != Observed.end() && Event->second == J->second) ||
+  for (auto [I, J] : Aligned) {
+    const auto &X = Old.nodes[I], &Y = New.nodes[J];
+    auto Event = Observed.find(I);
+    if ((Event != Observed.end() && Event->second == J) ||
         (X.shape == Y.shape && !X.uncertain && !Y.uncertain))
-      Pairs.emplace(I->second, J->second);
+      Pairs.emplace(I, J);
   }
   auto Plan = demands(Old, New, std::move(Pairs), {}, Work);
   return obj(summarize(Old, New, Plan, Work, /*audit=*/true));
+}
+
+// The analysis of the same functions after splitUndefined. The pairs of the
+// context keep their instructions.
+static O moveAnalysis(const O &Analysis, const Pair &P,
+                      const std::map<unsigned, unsigned> (&Moved)[2]) {
+  // An interface has no analysis.
+  if (!Analysis.get("search"))
+    return Analysis;
+  SmallVector<std::pair<unsigned, unsigned>> Pairs;
+  for (const auto &Item : array(Analysis, "context")) {
+    auto I = Moved[0].find(integer(arr(Item)[0]));
+    auto J = Moved[1].find(integer(arr(Item)[1]));
+    if (I != Moved[0].end() && J != Moved[1].end())
+      Pairs.emplace_back(I->second, J->second);
+  }
+  return remakeAnalysis(P, Pairs);
+}
+
+std::pair<Pair, O> reversePair(const Pair &P, const O &Analysis) {
+  Pair Result{P.identity, P.now, P.old};
+  if (!Analysis.get("search"))
+    return {std::move(Result), Analysis};
+  // Each number of the analysis names an instruction of one side.
+  SmallVector<std::pair<unsigned, unsigned>> Pairs;
+  for (const auto &Item : array(Analysis, "context"))
+    Pairs.emplace_back(integer(arr(Item)[1]), integer(arr(Item)[0]));
+  auto Mirror = remakeAnalysis(Result, Pairs);
+  return {std::move(Result), std::move(Mirror)};
 }
 
 std::optional<ExpandedPair> splitUndefined(const Pair &P, const O &Analysis,

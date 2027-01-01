@@ -8,6 +8,8 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/YAMLParser.h"
 
@@ -27,9 +29,42 @@ void DiagnosticPlace::clear() {
   Opcode.clear();
 }
 
+// The directory as the process names it, and its real path if that differs.
+static SmallVector<std::string, 2> ScratchDirectories;
+
+void setScratchDirectory(StringRef Directory) {
+  ScratchDirectories = {Directory.str()};
+  SmallString<256> Real;
+  if (!sys::fs::real_path(Directory, Real) && Real != Directory)
+    ScratchDirectories.push_back(Real.str().str());
+}
+
+static std::string removePathsBelow(StringRef Directory, StringRef Text) {
+  std::string Result;
+  while (true) {
+    auto [Before, Rest] = Text.split(Directory);
+    Result += Before;
+    if (Before.size() == Text.size())
+      return Result;
+    // Keep only the last component of the path.
+    auto Path = Rest.take_until(
+        [](char C) { return StringRef(" \t\n\"'`()[]<>=,;:").contains(C); });
+    auto Name = sys::path::filename(Path);
+    Result += Name.empty() || Name == "/" ? "the scratch directory" : Name;
+    Text = Rest.drop_front(Path.size());
+  }
+}
+
+std::string removeScratchPaths(StringRef Text) {
+  std::string Result = Text.str();
+  for (const auto &Directory : ScratchDirectories)
+    Result = removePathsBelow(Directory, Result);
+  return Result;
+}
+
 // Do not repeat an opcode at the end of the reason.
 std::string DiagnosticPlace::describe(StringRef Reason) {
-  std::string Result = Reason.str();
+  std::string Result = removeScratchPaths(Reason);
   if (!Opcode.empty() && !Reason.ends_with(Opcode))
     Result += ": " + Opcode;
   return Result + Text;

@@ -344,7 +344,10 @@ struct LLVMMessage {
         Parts[1].getAsInteger(10, Line);
         Verifier = false;
       } else if (Message.contains("error: ")) {
-        Text = Message.split("error: ").second.str();
+        // The MIR parser names its input before some errors without a line.
+        Message = Message.split("error: ").second;
+        auto [File, Rest] = Message.split(": ");
+        Text = (File.ends_with(".mir") ? Rest : Message).str();
         Line = 0;
         Verifier = false;
       } else if (Message.consume_front("LLVM ERROR: ") &&
@@ -474,6 +477,15 @@ void requireModel(bool OK, const Twine &Reason) {
   if (!OK)
     unsupportedRewrite(Reason.str());
 }
+// LLVM accepts s16 for a floating-point value, but s16 does not say if the
+// value is an IEEE half or a bfloat. The model of a rewrite has only the first.
+static void requireFormat(StringRef Type) {
+  requireModel(rewriteShape(Type).Width != 16 || Type == "f16" ||
+                   Type.ends_with(" x f16>"),
+               "a 16-bit floating-point value in a rewrite needs the type f16 "
+               "and not " +
+                   Type);
+}
 
 static bool isPointer(StringRef Type) {
   return Type == "p0" || Type == "p8" || Type.ends_with(" x p0>");
@@ -544,8 +556,10 @@ static void materializeOperands(RewriteSide &Side, std::set<std::string> &Names,
     auto [LHS, RHS] = Line.split('=');
     Number = Side.line(LHS.trim().split(':').first);
     DiagnosticPlace::set(Map.at(Number));
-    // The pinned LLVM has no generic widening multiply. Check the operand
-    // kinds before expansion, since an extension may also accept an sN.
+    // The pinned LLVM has a widening multiply only for AArch64. Its verifier
+    // checks the number of operands and no type, so each type that this model
+    // does not read is a limit of the tool. Check the types before the
+    // expansion, since an extension also accepts an sN.
     auto [Op, Args] = RHS.ltrim().split(' ');
     if (Op == "G_UMULL" || Op == "G_SMULL") {
       auto Def = LHS.trim().split(":_(").first;
@@ -557,22 +571,29 @@ static void materializeOperands(RewriteSide &Side, std::set<std::string> &Names,
         return Type.starts_with("<") ? Type.drop_back().rsplit(' ').second
                                      : Type;
       };
-      require(Element(Out).starts_with("i"), "expected integer product");
+      auto RequireTypes = [&, Op = Op](bool OK) {
+        requireModel(OK, "unsupported types of " + Op +
+                             " (the model needs iN operands and an i2N result "
+                             "with as many lanes)");
+      };
+      RequireTypes(Element(Out).starts_with("i"));
       SmallVector<StringRef> Inputs;
       Args.split(Inputs, ',');
       require(Inputs.size() == 2, "expected two widening multiply operands");
       SmallVector<std::string> Extended;
       for (auto [I, Arg] : llvm::enumerate(Inputs)) {
         auto Name = Arg.trim().split('(').first;
+        int64_t Number;
+        requireModel(Name.getAsInteger(10, Number),
+                     "unsupported immediate operand of " + Op);
         require(Side.Types.count(Name), "expected widening multiply register");
         auto Type = Side.Types.at(Name);
         auto Shape = rewriteShape(Type, MaxWidth);
-        require((Element(Type).starts_with("i") ||
-                 (I && Element(Type).starts_with("s"))) &&
-                    Shape.Count == Result.Count &&
-                    scalableFactor(Type) == scalableFactor(Out) &&
-                    2 * Shape.Width == Result.Width,
-                "invalid widening multiply type");
+        RequireTypes((Element(Type).starts_with("i") ||
+                      (I && Element(Type).starts_with("s"))) &&
+                     Shape.Count == Result.Count &&
+                     scalableFactor(Type) == scalableFactor(Out) &&
+                     2 * Shape.Width == Result.Width);
         Extended.push_back(
             Extend(Arg, Out, Op == "G_UMULL" ? "G_ZEXT" : "G_SEXT"));
       }
@@ -2302,7 +2323,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
            ArgTypes != ArrayRef<StringRef>({"f32", "f32", "i32", "i32"})))
         unsupportedRewrite("unsupported packed conversion signature");
       if (!ArgTypes.empty() && rewriteWidth(ArgTypes.front()) == 16)
-        require(ArgTypes.front() == "f16", "ambiguous intrinsic format");
+        requireFormat(ArgTypes.front());
       Ref = appendScalar(
           Nodes, "G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:" + Name,
           Widths, Args);
@@ -2322,13 +2343,11 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       // example nsw from G_ADD to G_SELECT. LLVM accepts this MIR, and a flag
       // without a model can make the result poison. So do not drop it.
       if (Code.empty() || !StringRef(Op).starts_with("G_") ||
-          Op == "G_IMPLICIT_DEF" || Op == "G_FREEZE")
+          Op == "G_IMPLICIT_DEF" || Op == "G_FREEZE" ||
+          !unmodeledFlags(MI).empty())
         unsupportedRewrite((Flags ? "unsupported standalone flags on "
                                   : "unsupported standalone operation ") +
                            Op);
-      // Standalone rewrites do not inherit legalization flags.
-      requireModel(Op != "G_OR" || !(Flags & MachineInstr::FmNoNans),
-                   "unsupported floating-point flag on integer OR");
       if (isFPBound(Op)) {
         if (Defs.size() != 1 || !validFPBound(Op, Result.Width, Args) ||
             !Out.starts_with("f") ||
@@ -2371,13 +2390,6 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           unsupportedRewrite("unsupported floating comparison flags");
         Code = (Op + ":" + fpPredicateName(Pred)).str();
       }
-      // A 16-bit float must name its format. In particular s16 cannot
-      // distinguish IEEE half from bfloat16.
-      auto CheckFormat = [](StringRef Type) {
-        require(rewriteShape(Type).Width != 16 || Type == "f16" ||
-                    Type.ends_with(" x f16>"),
-                "ambiguous 16-bit floating-point format");
-      };
       bool FP =
           StringRef(Op).starts_with("G_F") && Op != "G_FSHL" && Op != "G_FSHR";
       if (Op == "G_FLDEXP" || Op == "G_FFREXP") {
@@ -2385,17 +2397,17 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
         requireModel(ArgTypes.size() == (Split ? 1 : 2) &&
                          Defs.size() == (Split ? 2 : 1),
                      "unsupported floating scale arity");
-        CheckFormat(ArgTypes.front());
+        requireFormat(ArgTypes.front());
         auto Exponent =
             Split ? Side.Types.at(*Defs[1].getAsString()) : ArgTypes[1];
         requireModel(Exponent.starts_with("i") || Exponent.starts_with("s"),
                      "expected integer exponent");
       } else if (FP || Op == "G_IS_FPCLASS")
         for (auto Type : ArgTypes)
-          CheckFormat(Type);
+          requireFormat(Type);
       if ((FP && !StringRef(Op).starts_with("G_FPTO") && Op != "G_FCMP") ||
           Op == "G_SITOFP" || Op == "G_UITOFP")
-        CheckFormat(Side.Types.at(*Defs.front().getAsString()));
+        requireFormat(Side.Types.at(*Defs.front().getAsString()));
       if (Op == "G_UBFX" || Op == "G_SBFX") {
         requireModel(Args.size() == 3, "unsupported bitfield operands");
         if (arr(Args[1])[0] != "lit" || arr(Args[2])[0] != "lit")
@@ -3679,15 +3691,7 @@ RewriteFunctions rewriteFunctions(StringRef Text) {
     return Decline("target line");
   Rule.Conditions.append(Facts);
   Rule.ConditionLines.append(FactLines);
-  // The model of a function ignores nnan on an integer OR, because the lowering
-  // of G_FCOPYSIGN writes it. LLVM can take from the flag that the result is
-  // not a NaN. So a file that adds the flag must not get a verdict without it.
-  static const Regex NoNaNOr(
-      "=([[:space:]]+[a-z]+)*[[:space:]]+nnan"
-      "([[:space:]]+[a-z]+)*[[:space:]]+G_OR[[:space:]]");
   for (auto &Side : Rule.Sides) {
-    if (NoNaNOr.match(Side.Body))
-      return Decline("nnan on an integer OR");
     for (auto [Name, Type] : Side.Types)
       if (StringRef(Type).contains("vscale"))
         return Decline("scalable type " + Type);

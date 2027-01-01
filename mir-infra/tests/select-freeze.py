@@ -34,14 +34,18 @@ if sys.argv[1] == "prove":
     command = next(s[7:] for s in source.read_text().splitlines() if s.startswith("# RUN: "))
     result = subprocess.run([gm, "pass", source, "--run", command, "--strict-ci", "--no-cache",
                              "--output", "select-folds"], stdout=subprocess.PIPE)
-    assert result.returncode == 0, result.stdout
+    assert result.returncode == 3, result.stdout
     report = json.loads(result.stdout)
-    assert report["counts"] == {"PROVED": 33}, report
+    assert report["counts"] == {"PROVED": 32, "UNSUPPORTED": 1}, report
     run = report["runs"][0]
     assert run["unchangedFunctions"] == [
         "multi_use_select_icmp_sle_t_f_t_f_smin_t_f_failed",
         "dont_combine_pointer_type", "dont_combine_pointer_type_select_of_constant"]
     rows = run["functions"]
+    # Both sides have this select. No model reads the flag exact on it, so the new side has no verdict.
+    flagged = "select_failed_icmp_ugt_t_f_t_f_umax_t_f"
+    row = rows.pop(flagged)
+    assert row["status"] == "UNSUPPORTED" and row["reason"].startswith("unsupported flag exact on G_SELECT: "), row
     for row in rows.values():
         assert row["status"] == "PROVED" and row["pairCheck"] == "pass", row
         assert row["scope"] == "Function" and row["theorem"] == "programVerified"
@@ -49,8 +53,12 @@ if sys.argv[1] == "prove":
     for name in ("select_cond_0_64_to_shift", "select_cond_101_minus_1_to_or_sext_not_cond_101"):
         region, = rows[name]["regions"]
         assert region["scope"] == "ValueSlice" and region["status"] == "REGION_PROVED", region
-    index = rows["select_failed_icmp_ugt_t_f_t_f_umax_t_f"]["index"]
-    binding = json.loads(Path("select-folds", f"binding-{index}.json").read_bytes())
+    # Without the flag the function has a model.
+    plain = Path("select-plain.mir")
+    plain.write_text(source.read_text().replace("= exact G_SELECT", "= G_SELECT"))
+    plain = json.loads(subprocess.check_output([gm, "pass", plain, "--run", command, "--diff-only", "--output", "select-plain"]))
+    index = plain["runs"][0]["functions"][flagged]["index"]
+    binding = json.loads(Path("select-plain", f"binding-{index}.json").read_bytes())
     assert binding["entry"] == [[f"X{i}", i] for i in range(5)]
     for program in binding["effects"]:
         instructions = program["insts"][-7:-2]

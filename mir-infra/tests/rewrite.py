@@ -107,10 +107,13 @@ ret %r
     assert run("eval", rule, "--inputs", args)["outputs"] == [
         ["fe01", "0001"], ["poison", "poison"]]
     bad = Path("invalid-product.mir")
-    for before, after in (("i16", "i32"), ("2 x i8", "4 x i8"),
-                          ("i8", "s8"), ("i16", "s16"), (", %x", "")):
+    # The verifier of LLVM checks the number of operands, and not their types.
+    for before, after, code, status in (
+            ("i16", "i32", 3, "UNSUPPORTED"), ("2 x i8", "4 x i8", 3, "UNSUPPORTED"),
+            ("i8", "s8", 3, "UNSUPPORTED"), ("i16", "s16", 3, "UNSUPPORTED"),
+            (", %x", "", 2, "INVALID_INPUT")):
         bad.write_text(text.replace(before, after))
-        assert run("check", bad, code=2)["status"] == "INVALID_INPUT"
+        assert run("check", bad, code=code)["status"] == status
     Path("signed-product.mir").write_text("""%r:_(i16) = G_SMULL i8 -2, %gmirext0(s8)
 ret %r
 =>
@@ -164,11 +167,14 @@ def check_inputs():
         (rule.read_text().replace("i8 1", "i8 256"), "literal"),
         (rule.read_text().replace("=>", ""), "expected =>"),
         (rule.read_text().replace("inputs %x:_(i8)", "inputs %x:_(i8)\npre urange(%x,4,1)"), "empty range"),
-        ((examples / "nan.mir").read_text().replace("f16", "s16"), "ambiguous"),
     ):
         malformed.write_text(text)
         result = run("check", malformed, code=2)
         assert result["status"] == "INVALID_INPUT" and reason in result["reason"], text
+    # LLVM accepts s16 for a floating-point value, but this tool needs a format.
+    malformed.write_text((examples / "nan.mir").read_text().replace("f16", "s16"))
+    result = run("check", malformed, code=3)
+    assert result["status"] == "UNSUPPORTED" and "needs the type f16 and not s16" in result["reason"], result
 
 
 def tamper(original, path, replacement):
@@ -461,10 +467,9 @@ def scale_inputs():
     result = run("eval", examples / "ldexp-sext.mir", "--inputs", args)
     assert result["outputs"] == [["ff800001"] * 2], result
     # The verifier of LLVM accepts an exponent of a floating-point type. Only this tool needs a format for s16.
-    for text, status, code in ((scale.replace("i16", "f16"), "UNSUPPORTED", 3),
-                               (split.replace("f16", "s16"), "INVALID_INPUT", 2)):
+    for text in scale.replace("i16", "f16"), split.replace("f16", "s16"):
         Path("invalid-scale.mir").write_text(text)
-        assert run("check", "invalid-scale.mir", code=code)["status"] == status
+        assert run("check", "invalid-scale.mir", code=3)["status"] == "UNSUPPORTED"
 
     # Two independent target choices cannot both match a repeated exponent.
     site = "%m:_(f16), %e:_(i16) = G_FFREXP %x"

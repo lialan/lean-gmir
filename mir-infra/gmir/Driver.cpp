@@ -1,4 +1,5 @@
 #include "Driver.h"
+#include "Diagnostic.h"
 #include "ProofRun.h"
 #include "RewriteRun.h"
 #include "Workers.h"
@@ -143,6 +144,7 @@ int mainImpl(int argc, char **argv) {
           "temporary directory");
   o.tmp = TempPath.str().str();
   setWorkerScratch(o.tmp);
+  setScratchDirectory(o.tmp.native());
   std::atexit(cleanupWorkers);
   // The child of bindFunctionPath, see there.
   if (o.command == "check-functions") {

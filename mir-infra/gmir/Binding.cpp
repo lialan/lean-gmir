@@ -2368,8 +2368,8 @@ static bool isBound(const V &Binding) {
 // undefined value differ, the binding has the program pair of the proof, and
 // the pair of the counterexample in the key "refutation". "conclusions" names
 // the answers that the binding can give.
-V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
-           bool ComposeRegions) {
+static V bindReadings(const Pair &P, const O &Analysis, O &Location,
+                      StringRef Profile, bool ComposeRegions) {
   UndefinedReading Readings[2];
   bool Divides = false;
   auto Bind = [&](bool EveryOld, bool EveryNew, O &Place) -> V {
@@ -2490,6 +2490,40 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
     return Finish(std::move(*Pairs[1]), "refutation");
   Locate(New, Readings[New].Row);
   return O{{"kind", "UNKNOWN"}, {"reason", undefinedReason(Reason)}};
+}
+
+// No model reads some flags that can make a result poison (modeledFlags). Then
+// the program of this side has fewer poison results than the function:
+// - On the new side a claim says too much, so there is no claim.
+// - On the old side a proof is for a stronger statement, so it stays. But the
+//   old result can be poison for the inputs of a counterexample, so there is no
+//   search. The key "ignoredFlag" says this.
+V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
+           bool ComposeRegions) {
+  auto Binding = bindReadings(P, Analysis, Location, Profile, ComposeRegions);
+  if (!isBound(Binding))
+    return Binding;
+  const auto &New = object(obj(P.now), "facts");
+  if (auto Flag = findUnmodeledFlag(New)) {
+    const auto &MI = obj(array(New, "mi")[Flag->first]);
+    Location = O{{"side", "new"},
+                 {"mi", Flag->first},
+                 {"block", "bb." + std::to_string(num(MI, "bb"))},
+                 {"opcode", str(MI, "mnemonic")},
+                 {"instruction", O(MI)}};
+    return O{{"kind", "UNSUPPORTED"},
+             {"reason", unmodeledFlagReason(Flag->second)}};
+  }
+  if (auto Flag = findUnmodeledFlag(object(obj(P.old), "facts"))) {
+    auto &B = *Binding.getAsObject();
+    B["ignoredFlag"] = Flag->second;
+    if (auto *Refutation = B.getObject("refutation"))
+      (*Refutation)["ignoredFlag"] = Flag->second;
+    // A region has its own claim, and its result can be poison too.
+    if (B.get("regions"))
+      B["regions"] = A{};
+  }
+  return Binding;
 }
 
 std::string undefinedReason(StringRef Uses) {

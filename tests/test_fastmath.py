@@ -416,19 +416,20 @@ class Statements(unittest.TestCase):
     PAIR = "inputs %x:_(f32), %y:_(f32)\n%r:_(f32) = {} %x, %y\nret %r\n=>\n%r:_(f32) = {} %x, %y\nret %r\n"
     ONE = "inputs %x:_(f32)\n%r:_(f32) = {} %x\nret %r\n=>\n%r:_(f32) = {} %x\nret %r\n"
     LITERAL = "{}%r:_(i8) = G_FPTOUI_SAT {}\nret %r\n=>\nret i8 0\n"
-    FORMAT = "ambiguous 16-bit floating-point format"
+    # LLVM accepts these types, so the input is valid. This tool needs a format.
+    FORMAT = "a 16-bit floating-point value in a rewrite needs the type f16 and not "
     TEXTS = dict(
         # The defect `statement-s16-proved` of the ledger, for each operation that needs a format.
-        s16_signed=(CAST.format("s16", "s16", "G_SITOFP", "s32", "G_SEXT"), "INVALID_INPUT", FORMAT),
-        s16_unsigned=(CAST.format("s16", "s16", "G_UITOFP", "s32", "G_ZEXT"), "INVALID_INPUT", FORMAT),
+        s16_signed=(CAST.format("s16", "s16", "G_SITOFP", "s32", "G_SEXT"), "UNSUPPORTED", FORMAT),
+        s16_unsigned=(CAST.format("s16", "s16", "G_UITOFP", "s32", "G_ZEXT"), "UNSUPPORTED", FORMAT),
         f16_signed=(CAST.format("s16", "f16", "G_SITOFP", "s32", "G_SEXT"), PROVED, ""),
-        s16_to_int=(TO_INT.format("s16", "s32", "G_FPTOSI"), "INVALID_INPUT", FORMAT),
+        s16_to_int=(TO_INT.format("s16", "s32", "G_FPTOSI"), "UNSUPPORTED", FORMAT),
         f16_to_int=(TO_INT.format("f16", "i32", "G_FPTOSI"), PROVED, ""),
         # 0x7e00 is a NaN in f16, and a number above 255 in bf16.
-        i16_literal=(LITERAL.format("", "i16 0x7e00"), "INVALID_INPUT", FORMAT),
+        i16_literal=(LITERAL.format("", "i16 0x7e00"), "UNSUPPORTED", FORMAT),
         f16_literal=(LITERAL.format("%n:_(f16) = G_BITCAST i16 0x7e00\n", "%n"), PROVED, ""),
         bf16_literal=(LITERAL.format("%n:_(bf16) = G_BITCAST i16 0x7e00\n", "%n"), None, ""),
-        s16_test=(TEST.format("s16"), "INVALID_INPUT", FORMAT), i16_test=(TEST.format("i16"), None, ""), f16_test=(TEST.format("f16"), PROVED, ""),
+        s16_test=(TEST.format("s16"), "UNSUPPORTED", FORMAT), i16_test=(TEST.format("i16"), None, ""), f16_test=(TEST.format("f16"), PROVED, ""),
         # Flags.
         nsz_sum=(PAIR.format("nsz G_FADD", "G_FADD"), PROVED, ""),
         contract_sum=(PAIR.format("contract G_FADD", "G_FADD"), PROVED, ""),     # ffd02951: a removed flag.

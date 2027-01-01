@@ -207,6 +207,14 @@ std::string fpProgramOp(const O &MI);
 // The same, with the facts of the function for an operation that needs them.
 std::string fpProgramOp(const Graph &, unsigned);
 unsigned allowedFPClasses(StringRef Flags);
+// The flags of an instruction that can make its result poison in LLVM and that
+// no model reads for this opcode, with the opcode: "nnan on G_OR".
+std::string unmodeledFlags(const O &MI);
+// The first instruction with such a flag: its number and the text.
+std::optional<std::pair<unsigned, std::string>>
+findUnmodeledFlag(const O &Facts);
+// The reason of a direction that has such a flag on its new side.
+std::string unmodeledFlagReason(StringRef Flag);
 std::string scalarOp(const Graph &, unsigned);
 V appendScalar(A &, StringRef, const A &, const A &);
 struct DivisionGuards {
@@ -405,6 +413,8 @@ std::string undefinedReason(StringRef Uses);
 // Swap the two programs of a choice or memory claim. A claim that fixes the
 // choices of one direction needs a new binding instead.
 bool needsReverseBinding(const O &Binding);
+// The pair with its sides exchanged, and the analysis of that pair.
+std::pair<Pair, O> reversePair(const Pair &P, const O &Analysis);
 void reverseEffects(O &Binding);
 std::optional<O> bindConditions(const O &Old, const O &New);
 void emitConditions(raw_ostream &OS, const O &Binding, bool Refute,

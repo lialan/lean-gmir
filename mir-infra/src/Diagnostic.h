@@ -56,6 +56,15 @@ public:
   static void reportError(StringRef Reason);
 };
 
+/// Name the directory that this process made for its temporary files. All
+/// children of the process write below it.
+void setScratchDirectory(StringRef Directory);
+
+/// Replace each path into the scratch directory by its file name. Replay
+/// compares the reason of a row, so a reason must not have the random name of
+/// this directory. A path of the user stays, also if it looks the same.
+std::string removeScratchPaths(StringRef Text);
+
 /// The place in the user's file that each fatal reason names, until the
 /// importer sets another one. Destruction clears it, so that a later proof
 /// or replay step cannot inherit a stale line.

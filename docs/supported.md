@@ -267,35 +267,60 @@ These parts of a rewrite file are `INVALID_INPUT`:
 - a flag that occurs two times on one instruction, for example `nuw nuw G_ADD`;
 - a wrong number of operands or results, but not for an intrinsic, because LLVM does not count its operands in MIR;
 - an opcode that the LLVM of this tool has for no target, or a predicate word that LLVM does not have;
-- a scalar width of 0, or of more than 65535 bits, which is the largest width of LLVM;
-- a 16-bit floating-point operand with the type `s16`, which does not name a format.
+- a scalar width of 0, or of more than 65535 bits, which is the largest width of LLVM.
 
 LLVM usually does not check if a flag agrees with its opcode, and its combiners write such MIR. For example, the fold of
 `nuw nsw G_ADD` into a select of constants gives `nuw nsw G_SELECT`. But the verifier of LLVM rejects `noconvergent` on an
 instruction that is not convergent, for example `noconvergent G_ADD`, so this is `INVALID_INPUT`. LLVM also accepts a
 floating-point predicate on `G_ICMP` and an integer predicate on `G_FCMP`. An instruction that LLVM accepts is
-`UNSUPPORTED` if the tool has no model of it.
+`UNSUPPORTED` if the tool has no model of it. This is also the answer for:
 
-A flag without a model can make the result poison, so it usually gives `UNSUPPORTED`. The tool ignores two such flags:
-
-- `exact` on `G_SELECT`, in a rewrite file and in `gmir diff`;
-- `nnan` on an integer `G_OR`, only in `gmir diff`, because the lowering of `G_FCOPYSIGN` writes it. In a rewrite file it
-  gives `UNSUPPORTED`.
-
-So a `PROVED` does not say that it is correct to add one of these two flags.
+- a 16-bit floating-point value with the type `s16`, because this type does not name a format. `G_FNEG`, `G_FABS` and
+  `G_FCOPYSIGN` can have a verdict with `s16`, because they change only the sign bit, and each 16-bit format has it in the same place;
+- `G_UMULL` or `G_SMULL` with types that the model does not read, for example `s16` operands and an `s32` result.
 
 These are the known exceptions to the rule for a rewrite file:
 
 | Input | LLVM | Answer of the tool |
 | --- | --- | --- |
-| `G_UMULL` or `G_SMULL` with types that the tool does not read, for example `s16` operands and an `s32` result | Accepts it | `INVALID_INPUT` |
-| A floating-point operation on `s16` | Accepts it | `INVALID_INPUT` |
 | The types `s0` and `i0`, and a width with a zero at the start, for example `i032` | Accepts them | `INVALID_INPUT` |
 | A definition without a use | Accepts it | `INVALID_INPUT` |
 | A tab between a flag and the next word | Accepts it | `INVALID_INPUT` |
 | A vector type that LLVM does not have: `<0 x i8>`, `<1 x i8>` or `<70000 x i8>` | Rejects it | `UNSUPPORTED` |
 | An address space that is too large, for example `p99999999` | Rejects it | `UNSUPPORTED` |
 | A wrong number of operands in the JSON form, for an opcode without a model there, for example `G_FMA` with two operands | Does not read this form | `UNSUPPORTED` |
+
+### Flags that can make a result poison
+
+LLVM has ten flags that can make a result poison: `nuw`, `nsw`, `nusw`, `inbounds`, `exact`, `disjoint`, `nneg`, `nnan`,
+`ninf` and `samesign`. LLVM can read such a flag on each opcode. For example, it can take from `nnan` on an integer `G_OR`
+that the result is not a NaN. This table has each opcode and the flags that a model of the tool reads:
+
+| Opcode | Flags with a model |
+| --- | --- |
+| `G_ADD`, `G_SUB`, `G_MUL`, `G_SHL`, `G_TRUNC`, `V_ADD_U32` | `nuw`, `nsw` |
+| `G_LSHR`, `G_ASHR`, `G_SDIV`, `G_UDIV` | `exact` |
+| `G_PTR_ADD` | `nuw`, `nusw`, `inbounds` |
+| `G_OR` | `disjoint` |
+| `G_ZEXT` | `nneg` |
+| `G_UITOFP` | `nneg`, `nnan`, `ninf` |
+| `G_ICMP` | `samesign` |
+| `G_FCOPYSIGN`, `G_AMDGPU_FMED3`, and the minimum and maximum of two floating-point values | `nnan` |
+| `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV`, `G_FREM`, `G_FMA`, `G_FSQRT`, `G_FABS`, `G_FNEG`, `G_FPEXT`, `G_FPTRUNC`, `G_FCANONICALIZE`, `G_SITOFP`, `G_FMODF`, the operations that round to an integer, `G_VECREDUCE_SEQ_FADD`, `G_VECREDUCE_SEQ_FMUL`, `G_FCMP`, `G_SELECT`, `G_PHI`, `G_INTRINSIC` | `nnan`, `ninf` |
+| An operation in the [preservation tier](#operations-without-a-bit-exact-meaning) | Each flag. The two sides must have the same flags. |
+| Each other opcode | None |
+
+A model can refuse a function because of a flag, also on the old side. Then the function is `UNSUPPORTED`. This occurs for a
+flag in the table that the model of this function does not read, and for most flags that are not in the table, for example
+`nnan` on `G_ADD`, `ninf` on `G_AND` or `nsw` on `G_FADD`. Some models accept a function with a flag that they do not read.
+Today these flags are `nnan` on `G_OR` and `exact` on `G_SELECT`. For such a flag these rules apply:
+
+- **On the new side** of a direction there is no verdict. The reason names the flag and the opcode. The function is
+  `UNSUPPORTED`. If only the old side has the flag, the direction from new to old is `UNKNOWN`.
+- **On the old side** of a direction the tool ignores the flag, and the field `ignoredFlag` names it. The direction is
+  `PROVED` or `UNKNOWN`. A proof is correct, because the flag only gives the old side more behaviors. There is no
+  `REFUTED`, because the old result can be poison for the same inputs.
+- **In a rewrite file** the answer is `UNSUPPORTED`, also if only the old side has the flag.
 
 ### Time limits
 
@@ -588,7 +613,7 @@ functions, no blocks and no physical registers. To check a real MIR file, use
 | --- | --- |
 | Header lines | `target`, then `inputs`, then `pre`, all optional. A comment starts with `;`. |
 | Scalar types | `iN` and `sN` with a width from 1 to 256 (1024 in a rewrite with `G_FREEZE`), `f16`, `bf16`, `f32`, `f64` |
-| 16-bit floating point | Operations need `f16`. `s16` and `i16` do not name a format, and the tool rejects them there. Real LLVM MIR for AMDGPU has [one exception](#floating-point-operations-on-s16-of-amdgpu). `bf16` has the arithmetic operations, for example `G_FADD`, `G_FMUL` and `G_FMA`, and some conversions and copies. |
+| 16-bit floating point | Operations need `f16`. `s16` and `i16` do not name a format, so they are `UNSUPPORTED` there. Real LLVM MIR for AMDGPU has [one exception](#floating-point-operations-on-s16-of-amdgpu). `bf16` has the arithmetic operations, for example `G_FADD`, `G_FMUL` and `G_FMA`, and some conversions and copies. |
 | `f128`, `x86_fp80`, `ppc_fp128` | Not supported |
 | Fixed vectors | 2 to 8 lanes of the scalar types above or of `p0` |
 | Scalable vectors | `<vscale x N x T>` with N from 1 to 64. All scalable types must have the same N, all results must be scalable, and each lane must be independent. There is no `target` line. One pattern for an element insertion into a scalable vector is also supported. |

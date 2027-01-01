@@ -489,6 +489,9 @@ struct PassRun : ProofRun {
       // the permitted results, so its counterexample is right for both models.
       if (binding.get("approximate"))
         return false;
+      // The old result can be poison, and then each new result is permitted.
+      if (binding.get("ignoredFlag"))
+        return false;
       const auto *Atomics = binding.getObject("atomics");
       return !Atomics || !Atomics->get("open");
     };
@@ -1224,6 +1227,7 @@ struct PassRun : ProofRun {
            kind == "Choice" || obj(binding).getObject("wave") ||
            obj(binding).get("sourceNumberChoices") ||
            obj(binding).get("opaque") || obj(binding).get("freeOrder") ||
+           obj(binding).get("ignoredFlag") ||
            obj(binding).getString("frexp") == "source-specialization");
       bool Proves = !o.diffOnly && !NotTotal && kind != "UNKNOWN" &&
                     kind != "UNSUPPORTED" && kind != "NO_GMIR_CHANGE";
@@ -1327,6 +1331,16 @@ struct PassRun : ProofRun {
                        : isOpen(status)    ? "incomplete"
                                            : "two-function-theorems";
       };
+      // No model reads a flag of the old side (bindGMIR), and this is the new
+      // side of the other direction. So that direction has no claim.
+      auto IgnoredFlag =
+          obj(binding).getString("ignoredFlag").value_or("").str();
+      auto RecordIgnoredFlag = [&] {
+        step("begin old_refines_new");
+        RecordReverse(O{{"direction", "old_refines_new"},
+                        {"reason", unmodeledFlagReason(IgnoredFlag)}},
+                      "UNKNOWN");
+      };
       if (o.diffOnly && !Failed)
         status = "GMIR_CHANGE";
       else if (NotTotal) {
@@ -1361,7 +1375,10 @@ struct PassRun : ProofRun {
           step("begin old_refines_new");
           O Reverse{{"direction", "old_refines_new"}};
           std::string Back = "UNKNOWN";
-          if (B.getString("selected") == "machine-v1" || B.get("conditions")) {
+          if (!IgnoredFlag.empty()) {
+            Reverse["reason"] = unmodeledFlagReason(IgnoredFlag);
+          } else if (B.getString("selected") == "machine-v1" ||
+                     B.get("conditions")) {
             O Swapped = B;
             std::swap(Swapped["old"], Swapped["new"]);
             Back = prove(Swapped, Reverse, i, true);
@@ -1419,15 +1436,18 @@ struct PassRun : ProofRun {
           row["coverage"] = "partial";
           row["gaps"] = A{O{{"name", "nondeterministic-value"}}};
         }
-        if (!flag(obj(req), "forward")) {
+        if (!flag(obj(req), "forward") && !IgnoredFlag.empty()) {
+          RecordIgnoredFlag();
+        } else if (!flag(obj(req), "forward")) {
           step("begin old_refines_new");
           O reverse = b;
           if (needsReverseBinding(b)) {
             // Target coins and source witnesses are directional. Rebuild the
-            // whole program, which uses no matched regions or cuts.
+            // whole program.
             O ReverseLocation;
-            auto Back = bindGMIR({p.identity, p.now, p.old}, analysis,
-                                 ReverseLocation, Profile, FileDiff);
+            auto [Exchanged, Mirror] = reversePair(p, analysis);
+            auto Back =
+                bindGMIR(Exchanged, Mirror, ReverseLocation, Profile, FileDiff);
             reverse = std::move(*Back.getAsObject());
             LimitObservations(reverse,
                               Facts.PrivateEnds && reverse.getObject("memory"));
@@ -1503,7 +1523,9 @@ struct PassRun : ProofRun {
         row["semanticKey"] = sha(
             bytes(A{field(b, "profile"), field(b, "entry"), field(b, "exit"),
                     field(b, "direction"), field(b, "dag")}));
-        if (!flag(obj(req), "forward")) {
+        if (!flag(obj(req), "forward") && !IgnoredFlag.empty()) {
+          RecordIgnoredFlag();
+        } else if (!flag(obj(req), "forward")) {
           step("begin old_refines_new");
           auto &dag = object(b, "dag");
           A roots;
@@ -1556,9 +1578,9 @@ struct PassRun : ProofRun {
         }
       } else
         row["reason"] = str(obj(binding), "reason");
-      for (const auto *Key :
-           {"ldsSize", "workitemX", "frexp", "opaque", "freeOrder",
-            "openRanges", "copies", "atomics", "approximate", "deviceResult"})
+      for (const auto *Key : {"ldsSize", "workitemX", "frexp", "opaque",
+                              "freeOrder", "openRanges", "copies", "atomics",
+                              "approximate", "deviceResult", "ignoredFlag"})
         if (const auto *Context = obj(binding).get(Key))
           row[Key] = *Context;
       // The names of the operations and the limits of a launch are not in the

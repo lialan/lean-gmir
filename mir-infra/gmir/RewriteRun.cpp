@@ -111,6 +111,18 @@ void stopReplay(StringRef Cause) {
   std::exit(IncompleteReplay);
 }
 
+// The environment of a child that reads one rewrite. The child makes its
+// scratch directory below the one of this process, so removeScratchPaths()
+// knows each path in its messages.
+static Strings childEnvironment(const Options &Opt) {
+  Strings Result;
+  for (char **Entry = environ; *Entry; ++Entry)
+    if (!StringRef(*Entry).starts_with("TMPDIR="))
+      Result.push_back(*Entry);
+  Result.push_back("TMPDIR=" + Opt.tmp.native());
+  return Result;
+}
+
 // A malformed rewrite must not discard other rows in the batch. Isolate
 // LLVM diagnostics and validate the decoded statement before proof search.
 O checkRewrite(const Options &Opt, const fs::path &Source, O *Checked) {
@@ -118,9 +130,10 @@ O checkRewrite(const Options &Opt, const fs::path &Source, O *Checked) {
   auto Log = Opt.tmp / "check.log";
   std::string Error;
   fs::remove(Log);
+  auto Environment = childEnvironment(Opt);
   int Code =
       runCommand({(Opt.bin / "gmir-native").string(), "check", Source.string()},
-                 Output, {}, 180, Log, Error);
+                 Output, {}, 180, Log, Error, &Environment);
   if (isExpired(Code, Error))
     return O{{"status", "TIMEOUT"}, {"reason", CheckLimit}};
   if (Code) {
@@ -139,7 +152,8 @@ O checkRewrite(const Options &Opt, const fs::path &Source, O *Checked) {
         return O{{"status", "INVALID_INPUT"},
                  {"reason", str(obj(Record), "reason")}};
     }
-    return O{{"status", "TOOL_ERROR"}, {"reason", Error + Messages}};
+    return O{{"status", "TOOL_ERROR"},
+             {"reason", removeScratchPaths(Error + Messages)}};
   }
   if (Checked)
     *Checked = obj(parse(readFile(Output.native()), true, 264));
@@ -158,9 +172,10 @@ static O bindFunctionPath(const Options &Opt, StringRef Text, bool Reverse) {
     fs::remove(Path);
   save(Source, Text);
   std::string Error;
+  auto Environment = childEnvironment(Opt);
   int Code = runCommand({(Opt.bin / "gmir-native").string(), "check-functions",
                          Source.string(), Reverse ? "reverse" : "forward"},
-                        Output, {}, 180, Log, Error);
+                        Output, {}, 180, Log, Error, &Environment);
   if (isExpired(Code, Error))
     return O{{"reason", BindLimit}};
   if (Code == 2 || Code == 3) {
@@ -172,7 +187,7 @@ static O bindFunctionPath(const Options &Opt, StringRef Text, bool Reverse) {
       Reason += ": " + str(obj(parse(Detail, true)), "reason");
     else
       Reason += ": " + StringRef(Messages).rtrim().rsplit('\n').second.str();
-    return O{{"declined", Reason}};
+    return O{{"declined", removeScratchPaths(Reason)}};
   }
   // A program that did not start says nothing about the rewrite.
   if (Code == -1)

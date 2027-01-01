@@ -677,10 +677,6 @@ ret %r
         for stmt in ("%r:_(i32) = G_BITCAST %x(i32)",
                      "%r:_(<2  x i8>) = G_BITCAST %x(<2 x i8>)",
                      "%r:_(i32) = G_ADD %x(i32), %y(f32)",
-                     "%r:_(i32) = G_UMULL i16 2, %x(f16)",
-                     "%r:_(i32) = G_SMULL i16 2, %x(f16)",
-                     "%r:_(s16) = G_SMULL %x(i8), %x",
-                     "%r:_(<2 x i16>) = G_UMULL %x(<2 x s8>), %x",
                      "%c:_(i32) = G_CONSTANT i32 1\n%r:_(f32) = G_FABS %c",
                      "%r:_(i48) = G_FABS %x(<3 x bf16>)",
                      "%r:_(<2 x f32>) = G_BUILD_VECTOR %x(i32), %y(f32)",
@@ -693,7 +689,11 @@ ret %r
         # The verifier of LLVM accepts these types.
         for stmt in ("%r:_(p0) = G_PTRMASK %p(p0), %m(f64)",
                      "%r:_(f64) = G_PTRTOINT %p(p0)",
-                     "%r:_(<2 x p0>) = G_INTTOPTR %x(<2 x f64>)"):
+                     "%r:_(<2 x p0>) = G_INTTOPTR %x(<2 x f64>)",
+                     "%r:_(i32) = G_UMULL i16 2, %x(f16)",
+                     "%r:_(i32) = G_SMULL i16 2, %x(f16)",
+                     "%r:_(s16) = G_SMULL %x(i8), %x",
+                     "%r:_(<2 x i16>) = G_UMULL %x(<2 x s8>), %x"):
             with self.subTest(stmt=stmt):
                 self.path.write_text(f"{stmt}\nret %r\n=>\n{stmt}\nret %r\n")
                 self.assertEqual(self.cli("check",self.path,code=3)["status"], "UNSUPPORTED")

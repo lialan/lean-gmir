@@ -65,6 +65,7 @@ if sys.argv[1] == "prove":
   target triple = "aarch64"
   define void @nonzero() {{ ret void }}
   define void @wide_scalar() {{ ret void }}
+  define void @wide_exact() {{ ret void }}
   define void @extra_flag() {{ ret void }}
 ...
 ---
@@ -82,6 +83,17 @@ body: |
 ...
 ---
 name: wide_scalar
+body: |
+  bb.0:
+    %c:_(i8) = G_CONSTANT i8 2
+    %t:_(i32) = G_CONSTANT i32 7
+    %f:_(i32) = G_CONSTANT i32 3
+    %r:_(i32) = {'COPY %f' if after else 'G_SELECT %c, %t, %f'}
+    $w0 = COPY %r
+    RET_ReallyLR implicit $w0
+...
+---
+name: wide_exact
 body: |
   bb.0:
     %c:_(i8) = G_CONSTANT i8 2
@@ -110,6 +122,11 @@ body: |
     row = rows["wide_scalar"]
     assert row["scope"] == "Function" and row["status"] == "REFUTED", row
     assert row["witness"] == [[], [[7, 3]]], row
+    # No model reads exact on a select, so the old result can be poison.
+    row = rows["wide_exact"]
+    assert row["status"] == "UNKNOWN" and row["ignoredFlag"] == "exact on G_SELECT", row
+    assert row["reason"] == ("no proof, and no counterexample because the tool has no model of a flag of the old side that can make the "
+                             "result poison: exact on G_SELECT"), row
     row = rows["extra_flag"]
     assert row["status"] == "UNSUPPORTED" and row["reason"] == "unsupported G_SELECT: instruction flags", row
     row = rows["nonzero"]

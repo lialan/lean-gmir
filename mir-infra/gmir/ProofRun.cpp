@@ -231,6 +231,11 @@ std::string rangedNames(const O &Binding) {
   return Names;
 }
 std::string undischarged(const O &Binding) {
+  if (auto Flag = Binding.getString("ignoredFlag"))
+    return ("no proof, and no counterexample because the tool has no model of "
+            "a flag of the old side that can make the result poison: " +
+            *Flag)
+        .str();
   if (Binding.get("ranged"))
     return "no proof that includes a range proof for the operands, and no "
            "counterexample with operands in the range:" +

@@ -1,4 +1,5 @@
 #include "Licence.h"
+#include "Preserved.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/ADT/StringExtras.h"
@@ -171,6 +172,85 @@ StringRef countKind(StringRef Op) {
   return Count && Count->Shape == ValueShape::Count
              ? Count->Term.drop_front(StringRef(".count .").size())
              : StringRef();
+}
+
+static constexpr std::pair<unsigned, StringLiteral> PoisonFlags[] = {
+    {MachineInstr::NoUWrap, "nuw"},   {MachineInstr::NoSWrap, "nsw"},
+    {MachineInstr::NoUSWrap, "nusw"}, {MachineInstr::InBounds, "inbounds"},
+    {MachineInstr::IsExact, "exact"}, {MachineInstr::Disjoint, "disjoint"},
+    {MachineInstr::NonNeg, "nneg"},   {MachineInstr::FmNoNans, "nnan"},
+    {MachineInstr::FmNoInfs, "ninf"}, {MachineInstr::SameSign, "samesign"},
+};
+static constexpr unsigned poisonFlags() {
+  unsigned All = 0;
+  for (const auto &Entry : PoisonFlags)
+    All |= Entry.first;
+  return All;
+}
+static_assert(poisonFlags() == MachineInstr::getPoisonGeneratingFlags(),
+              "a poison flag of LLVM has no name here");
+
+// The flags in PoisonFlags that a model of a function reads, for each opcode.
+// LLVM gives such a flag a meaning on each opcode: for example, isKnownNeverNaN
+// reads nnan on any instruction. An opcode that is not here has no such flag.
+// So a new opcode or a new flag is refused, also if a model accepts it. A model
+// can read fewer flags than this list, and then it refuses the others.
+static unsigned modeledFlags(StringRef Op) {
+  constexpr unsigned Wrap = MachineInstr::NoUWrap | MachineInstr::NoSWrap;
+  constexpr unsigned Value = MachineInstr::FmNoNans | MachineInstr::FmNoInfs;
+  // The name of an operation without a known meaning contains its flags.
+  if (isOpaqueFunction(Op) || isOpaqueEvent(Op) || isPartialOperation(Op))
+    return poisonFlags();
+  if (!fpArithmetic(Op).empty() || !fpRounding(Op).empty())
+    return Value;
+  if (!fpExtreme(Op).empty() || isFPBound(Op))
+    return MachineInstr::FmNoNans;
+  return StringSwitch<unsigned>(Op)
+      .Cases({"G_ADD", "G_SUB", "G_MUL", "G_SHL", "G_TRUNC"}, Wrap)
+      // The machine instructions of bindSelected.
+      .Cases({"V_ADD_U32_e32", "V_ADD_U32_e64"}, Wrap)
+      .Cases({"G_LSHR", "G_ASHR", "G_SDIV", "G_UDIV"}, MachineInstr::IsExact)
+      .Case("G_PTR_ADD", MachineInstr::NoUWrap | MachineInstr::NoUSWrap |
+                             MachineInstr::InBounds)
+      .Case("G_OR", MachineInstr::Disjoint)
+      .Case("G_ZEXT", MachineInstr::NonNeg)
+      .Case("G_ICMP", MachineInstr::SameSign)
+      .Case("G_UITOFP", MachineInstr::NonNeg | Value)
+      .Cases({"G_SITOFP", "G_FABS", "G_FNEG", "G_FMA", "G_FSQRT"}, Value)
+      .Cases({"G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE", "G_FMODF"}, Value)
+      .Cases({"G_FCMP", "G_SELECT", "G_PHI"}, Value)
+      .Cases({"G_VECREDUCE_SEQ_FADD", "G_VECREDUCE_SEQ_FMUL"}, Value)
+      // fract and fmul.legacy, and the intrinsics without a known meaning.
+      .Case("G_INTRINSIC", Value)
+      .Case("G_FCOPYSIGN", MachineInstr::FmNoNans)
+      .Default(0);
+}
+
+std::string unmodeledFlags(const O &MI) {
+  auto Op = str(MI, "mnemonic");
+  unsigned Flags = num(MI, "flags") & poisonFlags();
+  if (Flags)
+    Flags &= ~modeledFlags(Op);
+  std::string Names;
+  for (const auto &[Flag, Name] : PoisonFlags)
+    if (Flags & Flag)
+      Names += (Name + " ").str();
+  return Names.empty() ? Names : Names + "on " + Op;
+}
+
+std::optional<std::pair<unsigned, std::string>>
+findUnmodeledFlag(const O &Facts) {
+  for (auto [I, MI] : llvm::enumerate(array(Facts, "mi")))
+    if (auto Flags = unmodeledFlags(obj(MI)); !Flags.empty())
+      return std::pair(unsigned(I), std::move(Flags));
+  return std::nullopt;
+}
+
+std::string unmodeledFlagReason(StringRef Flag) {
+  return ("unsupported flag " + Flag +
+          ": the flag can make the result poison, and the tool has no model of "
+          "it")
+      .str();
 }
 
 // Only use predicates and flag combinations with an explicit Lean encoding.
@@ -371,13 +451,12 @@ std::string scalarOp(const O &MI) {
       return {};
     return Op + ":0";
   }
-  // IsExact constrains discarded bits in division and right shifts.
-  // G_SELECT discards no bits from the selected arm. Some pre-legalizer
-  // MIR carries this flag even on selects. Reject any additional flags.
+  // No model reads this flag on a select. Some pre-legalizer MIR has it.
+  // bindGMIR limits the claims of such a function (modeledFlags).
   if (Op == "G_SELECT" && Flags == MachineInstr::IsExact)
     return Op;
-  // Legalization propagates fast-math flags onto integer bit operations.
-  // An integer OR has no floating arguments or result. Keep disjoint.
+  // The lowering of G_FCOPYSIGN gives its flags to an integer OR. No model
+  // reads this flag on G_OR, so the same limit applies.
   if (Op == "G_OR")
     Flags &= ~unsigned(MachineInstr::FmNoNans);
   if (!Flags)

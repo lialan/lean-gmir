@@ -6,6 +6,7 @@ import sys
 
 gmir = Path(".lake/build/bin/gmir").resolve()
 directory = Path("reasons")
+examples = Path(__file__).resolve().parents[2] / "examples"
 
 
 def both(body):
@@ -140,10 +141,19 @@ cases = {
     "flag-median": ("%r:_(i32) = G_AMDGPU_SMED3 %x(i32), %y(i32), %z(i32)\nret %r\n=>\n"
                     "%r:_(i32) = nsw G_AMDGPU_SMED3 %x(i32), %y(i32), %z(i32)\nret %r\n", "UNSUPPORTED",
                     "unsupported standalone flags on G_AMDGPU_SMED3 with operand types i32, i32, i32 and result type i32 at line 4"),
-    # The path of gmir diff ignores this flag, so it does not get the file.
+    # No model reads these two flags (modeledFlags in ScalarOps.cpp).
     "flag-or": ("%r:_(i32) = G_OR %x(i32), i32 2143289344\nret %r\n=>\n"
                 "%r:_(i32) = nnan G_OR %x(i32), i32 2143289344\nret %r\n", "UNSUPPORTED",
-                "unsupported floating-point flag on integer OR: G_OR with operand types i32, i32 and result type i32 at line 4"),
+                "unsupported standalone flags on G_OR with operand types i32, i32 and result type i32 at line 4"),
+    "flag-or-old": ("%r:_(i32) = nnan G_OR %x(i32), %y(i32)\nret %r\n=>\n%r:_(i32) = G_OR %y(i32), %x(i32)\nret %r\n", "UNSUPPORTED",
+                    "unsupported standalone flags on G_OR with operand types i32, i32 and result type i32 at line 1"),
+    "flag-select-exact": ("inputs %c:_(i1), %x:_(i8), %y:_(i8)\n"
+                          "%r:_(i8) = G_SELECT %c, %x, %y\nret %r\n=>\n%r:_(i8) = exact G_SELECT %c, %x, %y\nret %r\n", "UNSUPPORTED",
+                          "unsupported standalone flags on G_SELECT with operand types i1, i8, i8 and result type i8 at line 5"),
+    # LLVM accepts s16 here. It does not say if the value is an IEEE half or a bfloat.
+    "format-half": (both("%r:_(s16) = G_FADD %x(s16), %y(s16)\nret %r\n"), "UNSUPPORTED",
+                    "a 16-bit floating-point value in a rewrite needs the type f16 and not s16: G_FADD with operand types s16, s16 and "
+                    "result type s16 at line 1"),
     "predicate-float": ("inputs %x:_(i8), %y:_(i8)\n" + both("%r:_(i1) = G_ICMP floatpred(oeq), %x(i8), %y\nret %r\n"), "UNSUPPORTED",
                         "unsupported predicate of the other kind on G_ICMP with operand types i8, i8 and result type i1 at line 2"),
     "predicate-integer": ("inputs %x:_(f32), %y:_(f32)\n" + both("%r:_(i1) = G_FCMP intpred(eq), %x(f32), %y\nret %r\n"), "UNSUPPORTED",
@@ -184,6 +194,15 @@ cases = {
     "opcode": (both("%r:_(s32) = G_FOO %x(s32)\nret %r\n"), "INVALID_INPUT",
                "invalid MIR rewrite: unknown machine instruction name 'G_FOO' at line 1: "
                "%r:_(s32) = G_FOO %x(s32)"),
+    # LLVM has this opcode only for AArch64. Its verifier counts the operands and does not read the types.
+    "multiply-types": (both("%r:_(s32) = G_UMULL %x(s16), %y(s16)\nret %r\n"), "UNSUPPORTED",
+                       "unsupported types of G_UMULL (the model needs iN operands and an i2N result with as many "
+                       "lanes) at line 1: %r:_(s32) = G_UMULL %x(s16), %y(s16)"),
+    "multiply-operands": (both("%r:_(i32) = G_SMULL %x(i16)\nret %r\n"), "INVALID_INPUT",
+                          "expected two widening multiply operands at line 1: %r:_(i32) = G_SMULL %x(i16)"),
+    # A reason has no path of a temporary file, because replay compares it.
+    "interleave": ((examples / "st2.mir").read_text().replace(", %p\n", ", %v\n"), "INVALID_INPUT",
+                   "invalid AArch64 MIR: Cannot determine class/bank of virtual register v in function 'side1'"),
     "no-target": ("ret %x(s32)\n", "INVALID_INPUT", "rewrite result mismatch: missing => and target side"),
     "results": ("ret %x(s32)\n=>\nret %x, %x\n", "INVALID_INPUT",
                 "rewrite result mismatch: number of results is 1 in the source and 2 in the target"),
@@ -224,6 +243,9 @@ if sys.argv[1] == "prove":
         path.write_text(text)
         answer = run("check", path, code=3 if status == "UNSUPPORTED" else 2)
         assert (answer.get("status", answer.get("code")), answer["reason"]) == (status, reason), (name, answer)
+    # Only the scratch directory of this run is removed from a reason. A directory of the user can have a similar name.
+    missing = Path("gmir-native-user/missing.mir").resolve()
+    assert run("check", missing, code=2)["reason"] == f"cannot open {missing}: No such file or directory"
     # Evaluation should blame the original target line after expanding both literals.
     Path("division.mir").write_text("inputs %x:_(i32), %y:_(i32)\n%a:_(i32) = G_ADD %x, i32 1\nret %a\n"
                                     "=>\n%b:_(i32) = G_ADD %x, i32 1\n%c:_(i32) = G_UDIV %b, %y\nret %c\n")
