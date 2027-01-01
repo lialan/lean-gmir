@@ -91,11 +91,15 @@ else:
     # a worker. A failure there must still reject the entire batch.
     first = directory / rows[1]["certificate"]
     original_cert = first.read_bytes()
-    altered = json.loads(original_cert)
-    altered["reverse"]["rewriteHash"] = "0" * 64
+    mismatch = "rewrite binding, source or model mismatch"
     try:
-        first.write_text(json.dumps(altered, ensure_ascii=False, separators=(",", ":")) + "\n")
-        check_rejection("rewrite binding, source or model mismatch")
+        for key, value, reason in (("rewriteHash", "0" * 64, mismatch),
+                                   ("binding", {}, mismatch),
+                                   ("claim", "theorem bogus : False := by trivial", "rewrite claim rejected")):
+            altered = json.loads(original_cert)
+            altered["reverse"][key] = value
+            first.write_text(json.dumps(altered, ensure_ascii=False, separators=(",", ":")) + "\n")
+            check_rejection(reason)
     finally:
         first.write_bytes(original_cert)
     cert = directory / rows[2]["certificate"]
