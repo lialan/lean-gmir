@@ -41,7 +41,7 @@ std::optional<V> ScalarEffects::scan(Scalar &S, const Graph &Old,
             obj(Ops[1]).getInteger("intrinsicID") == Intrinsic::thread_pointer)
           S.ThreadPointer = true;
       }
-      if (AMDGPU && N.op == "G_INTRINSIC") {
+      if (AMDGPU && N.op == "G_INTRINSIC" && !G->mi(I).get("opaque")) {
         const auto &Ops = array(G->mi(I), "operands");
         if (Ops.size() == 2 && obj(Ops[1]).getInteger("intrinsicID") ==
                                    Intrinsic::amdgcn_workitem_id_x)

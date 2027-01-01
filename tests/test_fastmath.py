@@ -67,7 +67,8 @@ ANSWERS = {
     **dict.fromkeys(("fuse", "fuse_bf16", "fuse_f64", "fuse_fast", "fuse_keeps_flag", "fuse_older_types", "intersection", "reciprocal", "reciprocal_f16",
                      "reciprocal_back", "five_thirds_f16", "five_thirds_f32", "five_thirds_f64", "divisor_subnormal", "reassociate", "reassociate_product",
                      "kept_reassociate"), LICENSED),
-    **dict.fromkeys(("fuse_witness_kept", "gap_nsz_select", "approx_fsin_kept", "approx_flog2_kept"), PROVED),
+    **dict.fromkeys(("fuse_witness_kept", "gap_nsz_select", "approx_fsin_kept", "approx_flog2_kept", "approx_rcp_kept",
+                     "approx_rsq_kept"), PROVED),
     **dict.fromkeys(("approx_frem", "approx_fldexp", "approx_fmodf"), REFUTED),
     **dict.fromkeys(("fuse_reassociate", "fuse_witness_only_add", "contract_2_24", "reassociate_inner", "reassociate_outer",
                      "reassociate_two_uses", "no_union", "no_union_reassociate", "reciprocal_nested", "fuse_witness_only_mul",
@@ -235,10 +236,10 @@ class Production(Verdicts, unittest.TestCase):
         self.item("29C15", 21, 1, 59, licensed=2)
 
     def test_section_e(self):
-        """No approximate operation has a value, also with `afn`. The same G_FSIN or G_FLOG2 on both sides gives one value. G_FREM, G_FLDEXP
-        and G_FMODF are exact, and their result is not their operand."""
+        """No approximate operation has a value, also with `afn`. The same operation on both sides gives one value, also
+        for a pure intrinsic of the target. G_FREM, G_FLDEXP and G_FMODF are exact, and their result is not their operand."""
         self.assertEqual(len(APPROXIMATE), 38)
-        self.decided(PROVED, "approx_fsin_kept", "approx_flog2_kept")
+        self.decided(PROVED, "approx_fsin_kept", "approx_flog2_kept", "approx_rcp_kept", "approx_rsq_kept")
         self.decided(REFUTED, "approx_frem", "approx_fldexp", "approx_fmodf")
         self.refused(*(n for n in APPROXIMATE if n not in ANSWERS))
 

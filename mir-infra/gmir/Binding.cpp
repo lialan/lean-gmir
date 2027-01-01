@@ -811,7 +811,8 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                    (HasSelection(old) || HasSelection(now));
   auto FPCode = [&Effects, Selection, AArch64](const Graph &G) {
     return llvm::all_of(G.nodes, [&](const Node &N) {
-      return isFloatOperation(G.facts, N, Effects.ReadFP, Selection, AArch64);
+      return G.mi(&N - G.nodes.data()).get("opaque") ||
+             isFloatOperation(G.facts, N, Effects.ReadFP, Selection, AArch64);
     });
   };
   auto HasCanon = [](const Graph &G) {
