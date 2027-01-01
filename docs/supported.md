@@ -434,6 +434,8 @@ Replay does not do these checks:
   correct for integers and still not permit a memory optimization.
 - **Floating point uses the default environment.** Rounding is to nearest, ties to
   even. The model has no dynamic rounding mode and no observable exception flags.
+- **Equal operands give equal NaNs in two lanes of an AMDGPU wave.** If one instruction has equal operands in two lanes and its
+  result is a NaN, the sign and the payload are equal in the two lanes. See [NaN results](#nan-results).
 - **The result is for generic MIR and not for the final code.** Selection and
   register allocation are not included, except for the few selection patterns
   below.
@@ -1191,6 +1193,20 @@ If the operation changes the format, the payload is the one in the format of the
 only if the old side permits each of its results. `G_FNEG`, `G_FABS`, `G_FCOPYSIGN` and `G_BITCAST` are not in this group:
 they are bit operations, and only the first three change the sign bit. The definition is `NaNAllowed` in
 `GMIR/FPSemantics.lean`.
+
+**Assumption for AMDGPU.** If one instruction has equal operands in two lanes and its result is a NaN, the tool assumes
+that the sign and the payload of the NaN are equal in the two lanes. LLVM does not promise this, because it permits each
+NaN of the set for each execution. It matters in a function with register banks. A result in an `SGPR` is one value for the
+wave, and a result in a `VGPR` is one value for each lane. The claim is about one lane, so it does not compare the NaNs of two
+lanes. This pair depends on the assumption:
+
+```
+old:  %r:sgpr(f32) = G_FSQRT %x:sgpr(f32)     %v:vgpr(f32) = COPY %r
+new:  %c:vgpr(f32) = COPY %x                  %v:vgpr(f32) = G_FSQRT %c
+```
+
+On the old side `%v` has the same NaN in all lanes. On the new side each lane executes `G_FSQRT`. The pair can be `PROVED`. In the other
+direction the new side has one NaN for all lanes. The old side permits it in each lane, so that pair does not need the assumption.
 
 ### Integer to floating-point conversion
 
