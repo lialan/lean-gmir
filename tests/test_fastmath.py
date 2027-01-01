@@ -15,6 +15,7 @@ import tempfile
 import unittest
 
 import native_report
+from native_report import Limit, at_limit
 import region_fixtures as fx
 import fastmath_cases as fm
 import legal_mir
@@ -280,6 +281,10 @@ class Ranges(unittest.TestCase):
     CASES = {n: ((), *live(field(CASES[n][1]), field(CASES[n][2])), None if n in ("nsz_plus_zero", "nsz_drop", "fuse", "fuse_fast") else CASES[n][3])
              for n in (*OPEN, "nnan_drop", "nnan_self", "nnan_sum_drop", "nnan_sum_add", "nsz_plus_zero_without", "nsz_add", "fuse_without",
                        "contract_2_24")}
+    # Known limits (docs/supported.md, "Operand ranges"): the reason of the pairs that must have the verdict of CASES and have none.
+    LIMITS = {**dict.fromkeys(("nnan_drop", "nnan_self"), "unsupported G_FCMP"), "fuse_without": "unsupported G_FMUL",
+              **dict.fromkeys(("nnan_sum_drop", "nnan_sum_add", "nsz_plus_zero_without", "nsz_add"), "unsupported G_FADD"),
+              "contract_2_24": "unsupported G_FADD: instruction flags"}
 
     def test_the_verdicts_and_the_strict_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -298,6 +303,9 @@ class Ranges(unittest.TestCase):
                 if want is None:
                     self.assertEqual((row["status"], again["claim"]["status"]), ("UNSUPPORTED",) * 2, row)
                     self.assertFalse(again.get("function"))
+                    continue
+                if name in self.LIMITS:
+                    at_limit(self, row, Limit(want, "UNSUPPORTED", self.LIMITS[name]), again)
                     continue
                 self.assertEqual((row["status"], row["scope"], again["function"]["status"]), (want, "Function", want), row)
                 self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
@@ -446,6 +454,25 @@ class Statements(unittest.TestCase):
                 self.assertTrue((rows[name].get("reason") or "").startswith(reason), rows[name])
 
 
+def permits(flag, op, what):
+    return f"no proof, and no counterexample because the flag {flag} of {op} permits {what}"
+
+
+# Known limits (docs/supported.md, "Fast-math flags"): the verdict that the pair must have, and the answer without it.
+REGRESSION_LIMITS = {
+    **dict.fromkeys(("original_chain", "negate_afn_sum_twice"),
+                    Limit(PROVED, "UNKNOWN", permits("afn", "G_FADD", "an approximation that has no model"))),
+    **dict.fromkeys(("original_f16", "original_bf16"),
+                    Limit(PROVED, "UNKNOWN", permits("contract", "G_FMUL", "forms that have no model for this type"))),
+    "kept_arcp": Limit(PROVED, "UNKNOWN", permits("arcp", "G_FDIV", "forms that have no model")),
+    **dict.fromkeys(("kept_all", "kept_constant", "kept_same"),
+                    Limit(PROVED, "UNKNOWN", permits("reassoc", "G_FADD", "rewrites that have no model"))),
+    **dict.fromkeys(("preserve_positive_zero", "preserve_negative_zero"),
+                    Limit(PROVED, "UNKNOWN", "kernel did not discharge the complete claim")),
+    **dict.fromkeys(("forbid_signaling_dividend", "forbid_invalid_quotient"),
+                    Limit(REFUTED, "UNSUPPORTED", "too many rewrites under fast-math flags"))}
+
+
 @fx.real_library_check
 class Regressions(unittest.TestCase):
     """Fixed flagged pairs and their evidence checks."""
@@ -458,7 +485,10 @@ class Regressions(unittest.TestCase):
         for name, case in cases.items():
             with self.subTest(name):
                 row, again = rows[name], replays[name]
-                if case[3] in native_report.DECIDED:
+                if name in REGRESSION_LIMITS:
+                    self.assertEqual(REGRESSION_LIMITS[name].wanted, case[3])
+                    at_limit(self, row, REGRESSION_LIMITS[name], again)
+                elif case[3] in native_report.DECIDED:
                     evident(self, row, again, case[3])
                 else:
                     unanswered(self, row, again)

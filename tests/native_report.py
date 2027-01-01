@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+from typing import NamedTuple
 
 DECIDED = ("PROVED", "LICENSED", "REFUTED")
 UNCHANGED = "NO_GMIR_CHANGE"
@@ -302,6 +303,24 @@ def rejected(run):
     # A function without a verdict has its own diagnostic before the one that ends the replay.
     last = json.loads([x for x in run.stderr.splitlines() if x.startswith(marker)][-1].removeprefix(marker))
     return last["code"], last["reason"]
+
+
+class Limit(NamedTuple):
+    """A pair with a known limit of the product. `wanted` is the verdict that the pair must have without the limit."""
+    wanted: str
+    status: str
+    reason: str
+
+
+def at_limit(test, row, limit, again=None):
+    """The row has exactly the recorded status and reason. A later verdict is a failure, so that a person reads it. `again` is the row of
+    strict replay."""
+    test.assertIn(limit.wanted, DECIDED)
+    test.assertIn(limit.status, ("UNSUPPORTED", "UNKNOWN"))
+    test.assertEqual((row["status"], row.get("reason"), row.get("function")), (limit.status, limit.reason, None), row)
+    if again is not None:
+        test.assertEqual((again["status"], again["claim"]["status"]), ("ACCEPTED", limit.status), again)
+        test.assertFalse(again.get("function"), again)
 
 
 def gaps(name):

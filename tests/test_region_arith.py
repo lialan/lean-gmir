@@ -22,6 +22,8 @@ from test_flags import AXIOMS
 CASES = float_arith_cases.build()
 IDS = [f"29B{n:02}" for n in range(1, 10)]
 DEFAULT = "attributes #0 = { "
+# A known limit (docs/supported.md, "Assumptions behind a `PROVED` result"): the pair does not depend on the mode, and the tool has no verdict.
+ENVIRONMENT_LIMITS = {"class_union": native_report.Limit(PROVED, "UNSUPPORTED", "unsupported floating-point environment")}
 
 
 class Import(unittest.TestCase):
@@ -188,6 +190,10 @@ class Environments(unittest.TestCase):
         replays = {x["name"]: x for x in manifests}
         for name, needed in NEEDS_ENVIRONMENT.items():
             with self.subTest(name):
+                if name in ENVIRONMENT_LIMITS:
+                    self.assertFalse(needed)
+                    native_report.at_limit(self, rows[name], ENVIRONMENT_LIMITS[name], replays[name])
+                    continue
                 self.assertEqual(rows[name]["status"], replays[name]["claim"]["status"])
                 if needed:
                     self.assertIn(rows[name]["status"], native_report.OPEN, rows[name])

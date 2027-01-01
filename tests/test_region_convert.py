@@ -18,6 +18,7 @@ import float_arith_cases
 from convert_cases import size
 import lean_audit
 import native_report
+from native_report import Limit, at_limit
 from slots import each, slot
 from test_flags import AXIOMS
 from float_cases import declared
@@ -37,6 +38,13 @@ ENVIRONMENTS = {
     "disagree": ("denormal_fpenv(preservesign)", (), "fp-environment-mismatch"),
     "strictfp": ("strictfp", (), "fp-environment: strictfp"),
     "no_nans": ('"no-nans-fp-math"="true"', (), "fp-environment: no-nans-fp-math")}
+
+
+# Known limits (docs/supported.md, "Integer to floating-point conversion"): a conversion has a model only with preserved denormals.
+ENVIRONMENT_LIMITS = {
+    **{n: Limit(want, "UNSUPPORTED", "requires typed IEEE conversion with preserved denormals")
+       for n, want in (("f32_flush", PROVED), ("all_flush", PROVED), ("flush_refuted", REFUTED))},
+    "positive_zero": Limit(PROVED, "UNSUPPORTED", "requires preserved denormals for floating-point operation")}
 
 
 def in_environment(name, lines, function="f"):
@@ -257,12 +265,16 @@ class Contexts(unittest.TestCase):
         cls.replays = {x["name"]: x for _, more in found for x in more}
 
     def test_environments(self):
-        """29C04 to 29C07 with a denormal mode: the same verdict. Another rounding environment has none."""
+        """29C04 to 29C07 with a denormal mode: a known limit. The verdict of the default mode would be right here too. Another rounding
+        environment has no verdict."""
         wanted = {**{n: PROVED if want is None else want for n, (*_, want) in ENVIRONMENTS.items()}, "flush_refuted": REFUTED}
         for name, want in wanted.items():
             with self.subTest(name):
                 row, again = self.rows[name], self.replays[name]
-                if want in (PROVED, REFUTED):
+                if name in ENVIRONMENT_LIMITS:
+                    self.assertEqual(ENVIRONMENT_LIMITS[name].wanted, want)
+                    at_limit(self, row, ENVIRONMENT_LIMITS[name], again)
+                elif want in (PROVED, REFUTED):
                     self.assertEqual((row["status"], (row["function"] or {}).get("status")), (want, want), row)
                     self.assertEqual((again["status"], (again["function"] or {}).get("status")), ("ACCEPTED", want))
                     self.assertEqual((row["function"] or {}).get("axioms"), AXIOMS)

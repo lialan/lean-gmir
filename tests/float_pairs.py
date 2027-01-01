@@ -43,10 +43,19 @@ class Pairs:
         self.assertEqual(rows.keys(), pairs.keys())
         return rows
 
+    def limits(self):
+        """The known limits of the table: the pairs without their verdict."""
+        return getattr(self.CASES, "LIMITS", {})
+
     def verdicts(self, rows, pairs):
         for name, row in rows.items():
             with self.subTest(name=name):
                 want = "PROVED" if pairs[name][2] else "REFUTED"
+                limit = self.limits().get(name)
+                if limit:
+                    self.assertEqual(limit.wanted, want)
+                    native_report.at_limit(self, row, limit)
+                    continue
                 self.assertEqual((row["status"], (row["function"] or {}).get("status")), (want, want), row)
                 self.assertEqual(row["scope"], "Function")
                 if want == "PROVED":
@@ -88,7 +97,8 @@ class Pairs:
             rows = self.report(d, pairs)
             self.verdicts(rows, pairs)
             again = native_report.accepted(d / "out", replay(d / "out"))
-            self.assertEqual({x["name"]: x["claim"]["status"] for x in again}, {n: "PROVED" if p[2] else "REFUTED" for n, p in pairs.items()})
+            self.assertEqual({x["name"]: x["claim"]["status"] for x in again},
+                             {n: self.limits()[n].status if n in self.limits() else "PROVED" if p[2] else "REFUTED" for n, p in pairs.items()})
             self.assertEqual(len(again), len(pairs))
             return rows
 

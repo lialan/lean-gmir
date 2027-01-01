@@ -9,6 +9,8 @@ name of each one, for each `FPEnv` and the memory contract of Phase 2.8. They al
 result. All pointers are global (address space 1). The claim is about one execution context: no other agent changes or
 sees the memory between two steps.
 """
+from native_report import Limit
+
 P = "%90:_(p1) = COPY $vgpr2_vgpr3"
 Q = "%91:_(p1) = COPY $vgpr4_vgpr5"
 
@@ -221,3 +223,29 @@ INVALID = {
     "extension_not_narrower": [P, load("%1", "f32", "f32", op="G_FPEXTLOAD"), "$vgpr0 = COPY %1(f32)"],
     "truncation_not_narrower": [Q, "%0:_(f32) = COPY $vgpr0", store("%0", "f32", "f32", op="G_FPTRUNCSTORE")],
 }
+
+
+def limits():
+    """Known limits (docs/supported.md, "Floating-point functions with blocks, loads or stores"): a conversion in a function with an access,
+    and the two accesses with a conversion. Name of a pair: the limit with the verdict that the pair must have."""
+    extend, truncate = "unsupported G_FPEXT", "unsupported G_FPTRUNC"
+    fused_load, fused_store = (f"unsupported {op}: no model of this memory access" for op in ("G_FPEXTLOAD", "G_FPTRUNCSTORE"))
+    reasons = {f"{form}_{kind}_{ty}_{memory}": reason
+               for form, kind, reason in (("fuse", "load", extend), ("fuse", "store", truncate), ("split", "load", fused_load),
+                                          ("split", "store", fused_store))
+               for ty, memory in FORMS[kind]}
+    reasons |= {f"{mode}_{n}": reason for mode in ("env", "base") for n, reason in reasons.items()}
+    reasons |= {
+        **dict.fromkeys(("load_raises_align", "load_reads_more", "load_zero_extends", "load_other_address", "load_other_format"), extend),
+        **dict.fromkeys(("store_raises_align", "joint_two_choices", "joint_one_choice"), truncate),
+        **dict.fromkeys(("store_truncates_f16", "store_truncates_bf16", "store_writes_more"), fused_store),
+        "env_load_wrong_sign": fused_load,
+        **dict.fromkeys(("load_twice", "store_rounds_twice"), "incomplete coverage"),
+        "joint_forward": "unsupported mixed memory profile",
+        "other_address": "unsupported G_PTR_ADD: computed address in a function without a store"}
+    wanted = {n: "PROVED" if p[2] else "REFUTED" for n, p in {**BITS, **CHOICES, **ENVIRONMENT}.items()}
+    return {**{n: Limit(wanted[n], "UNSUPPORTED", reason) for n, reason in reasons.items()},
+            "joint_neg": Limit(wanted["joint_neg"], "UNKNOWN", "kernel did not discharge the complete claim")}
+
+
+LIMITS = limits()

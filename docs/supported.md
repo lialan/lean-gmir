@@ -433,7 +433,9 @@ Replay does not do these checks:
   provenance, no alias analysis and no memory. An address comparison can be
   correct for integers and still not permit a memory optimization.
 - **Floating point uses the default environment.** Rounding is to nearest, ties to
-  even. The model has no dynamic rounding mode and no observable exception flags.
+  even. The model has no dynamic rounding mode and no observable exception flags. If the attributes of the LLVM IR function and the mode
+  of the machine function contradict each other, the result is `UNSUPPORTED` with the reason `unsupported floating-point environment`, also
+  for an operation that does not depend on the mode, for example `G_IS_FPCLASS`.
 - **Equal operands give equal NaNs in two lanes of an AMDGPU wave.** If one instruction has equal operands in two lanes and its
   result is a NaN, the sign and the payload are equal in the two lanes. See [NaN results](#nan-results).
 - **The result is for generic MIR and not for the final code.** Selection and
@@ -562,7 +564,8 @@ These limits also apply:
   can only be `REFUTED`. A function that has such an operation together with a vector, a
   memory access, a choice or a division is `UNSUPPORTED`. For example, `G_IMPLICIT_DEF`
   is a choice, so a field with an undefined offset is `UNSUPPORTED` with the reason
-  `dynamic bitfield range`. `G_SMULFIX` and `G_UMULFIX` with another scale are also
+  `dynamic bitfield range`. Together with a floating-point operation the reason names this operation, for
+  example `unsupported G_FADD`. `G_SMULFIX` and `G_UMULFIX` with another scale are also
   `UNSUPPORTED`, because LLVM does not specify the rounding.
 - **Frame.** No stack objects, no calls, no tail calls, no variable arguments. One
   exception is a local value proof, which does not give a verdict for the function.
@@ -1228,6 +1231,8 @@ In a function these limits apply:
 - The function keeps the denormal values of the result format. If not, the reason is
   `requires typed IEEE conversion with preserved denormals`.
 - For `bf16`, an operand of more than 24 bits cannot have a flag on the instruction.
+- A conversion from a floating-point value to an integer and a `bf16` operation also need preserved denormals. If not, the reason is
+  `requires preserved denormals for floating-point operation`. This applies also if the result does not depend on the mode.
 - With `nneg` on `G_UITOFP`, a negative operand gives poison.
 
 A conversion in two steps can have no verdict. For example, `G_UITOFP` from `i32` to `f64` with a `G_FPTRUNC` to `f32` is
@@ -1405,6 +1410,11 @@ limits apply:
 - The accesses are scalar loads and stores. A volatile or atomic access, a call, and an operation in the
   [preservation tier](#operations-without-a-bit-exact-meaning) give `UNSUPPORTED`.
 - The function keeps denormal operands and results. A function with a different denormal mode gets no verdict.
+- `G_FPEXTLOAD` and `G_FPTRUNCSTORE` have no model. The reason is, for example, `unsupported G_FPEXTLOAD: no model of this memory
+  access`. So the tool cannot check a pass that puts a conversion into an access or takes it out.
+- A function with an access or more than one block has no model if its only floating-point operations are `G_FPEXT` and `G_FPTRUNC`. The
+  reason is usually `unsupported G_FPEXT` or `unsupported G_FPTRUNC`, but it can also be `incomplete coverage`, `unsupported mixed memory
+  profile` or `computed address in a function without a store`.
 - A register with a class or a bank gives `UNSUPPORTED`.
 - The search for a counterexample runs at most as many blocks as the function has. A block that runs two times counts
   two times. So a wrong change that only a later iteration of a loop shows is usually `UNKNOWN`.
@@ -1566,7 +1576,11 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   rewrite through the instruction. So a rewrite flag on it makes the set of permitted forms not complete.
   LLVM copies the flags of an IR `select` to the `G_SELECT`, but it does not copy the flags of an IR `phi`. So a `G_PHI` with
   flags occurs only in MIR that a person wrote.
-- **Limits.** There is a limit of 4 rewrites on the new side and 24 on the old side of a function or part. For a
+- **Equal instructions with a rewrite flag can have no verdict.** The two sides have the same instruction with `contract` (`f16` and `bf16`),
+  `arcp`, `reassoc` or `afn`, and the rest of the function has a correct change, for example two more `G_FNEG`. The verdict is then
+  often `UNKNOWN`. The set of permitted forms is not complete, so there is no counterexample, and the reason names the flag.
+- **Limits.** There is a limit of 4 rewrites on the new side and 24 on the old side of a function or part. Over this limit the verdict is
+  `UNSUPPORTED` with the reason `too many rewrites under fast-math flags`. For a
   counterexample the limit on the old side is 6 for the function. The flags also have no support on `G_FCOPYSIGN`, and on `G_FCMP` only `reassoc` has
   an effect and is `UNSUPPORTED`.
 

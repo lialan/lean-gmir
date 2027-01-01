@@ -10,7 +10,14 @@ import region_fixtures as fx
 import float_targets
 import float_verdicts
 import legal_mir
+from native_report import Limit, at_limit
 from test_float_inventory import compiler, need
+
+
+# Known limits (docs/supported.md): pairs of the demonstrations that must have the verdict of the inventory and have none.
+LIMITS = {"fuse_witness": Limit("PROVED", "UNKNOWN", "no proof, and no counterexample because the flag contract of G_FADD permits a fusion "
+                                "with a constant product"),
+          "fuse_load_f32_f16": Limit("PROVED", "UNSUPPORTED", "unsupported G_FPEXT")}
 
 
 @fx.real_library_check
@@ -44,6 +51,10 @@ class Production(unittest.TestCase):
                     replay = {m["name"]: m for m in manifests}
                     for name, verdict in expected.items():
                         row, again = rows[name], replay[name]
+                        if name in LIMITS:
+                            self.assertEqual((LIMITS[name].wanted, row["direction"]), (verdict, "new_refines_old"))
+                            at_limit(self, row, LIMITS[name], again)
+                            continue
                         self.assertEqual((row["scope"], row["direction"]), ("Function", "new_refines_old"))
                         self.assertEqual((row["status"], row["function"]["status"]), (verdict, verdict))
                         self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),

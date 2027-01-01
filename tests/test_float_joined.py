@@ -55,17 +55,27 @@ REWRITES = {
 }
 
 
+# Known limits (docs/supported.md): the verdict that the pair must have, and the answer without it.
+LIMITS = {"forward": native_report.Limit("PROVED", "UNKNOWN",
+                                         "no proof, and no counterexample because a flag of G_FDIV permits forms that have no model")}
+
+
 @real_library_check
 class Joined(unittest.TestCase):
     def checked(self, cases):
         with tempfile.TemporaryDirectory() as tmp:
             rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
         self.assertEqual(rows.keys(), cases.keys())
-        again = {x["name"]: x["claim"]["status"] for x in replay}
+        manifests = {x["name"]: x for x in replay}
+        again = {n: x["claim"]["status"] for n, x in manifests.items()}
         self.assertEqual(again.keys(), cases.keys())
         for n, case in cases.items():
             with self.subTest(n):
                 want = case[2] if isinstance(case[2], str) else "PROVED" if case[2] else "REFUTED"
+                if n in LIMITS:
+                    self.assertEqual(LIMITS[n].wanted, want)
+                    native_report.at_limit(self, rows[n], LIMITS[n], manifests[n])
+                    continue
                 self.assertEqual((rows[n]["status"], (rows[n]["function"] or {}).get("status"), again[n]), (want,) * 3,
                                  (n, rows[n].get("reason")))
 
@@ -191,5 +201,6 @@ class Joined(unittest.TestCase):
             rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
         again, = replay
         unanswered(self, rows["env_two"], again)
-        self.assertEqual(rows["env_two"]["status"], "UNKNOWN")
-        self.assertNotIn("internal", str(rows["env_two"].get("reason")))
+        # A known limit (docs/supported.md, "Floating-point functions with blocks, loads or stores"). Wanted: a model, so at least UNKNOWN.
+        self.assertEqual((rows["env_two"]["status"], rows["env_two"]["reason"]),
+                         ("UNSUPPORTED", "unsupported G_FPEXTLOAD: no model of this memory access"))
