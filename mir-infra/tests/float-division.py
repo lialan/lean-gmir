@@ -112,16 +112,16 @@ def divisions():
            [*X, "%r:_(f32) = G_UITOFP %x(i32)", f"%a:_(f32) = {RCP} %r(f32)"], PROVED, "f32")
 
 
-def gaps():
-    """The forms that the binding refuses."""
+def kept():
+    """The forms without a model. The preservation tier has them: an equal operation gets a proof, and a different one is open."""
     convert = [*X, "%f:_(f32) = G_UITOFP %x(i32)"]
     site = f"%r:_(f32) = {RCP} %f(f32)"
-    yield "reciprocal_old", [*convert, site], [*convert, site, "%u:_(f32) = COPY %r(f32)"], f"unsupported {RCP} on the old side"
-    yield ("reciprocal_flag", [*convert, "%r:_(f32) = COPY %f(f32)"], [*convert, site.replace("= ", "= afn ")],
-           f"unsupported {RCP}: instruction flags")
+    yield "reciprocal_old", [*convert, site], [*convert, site, "%u:_(f32) = COPY %r(f32)"], PROVED
+    yield "reciprocal_flag", [*convert, "%r:_(f32) = COPY %f(f32)"], [*convert, site.replace("= ", "= afn ")], UNKNOWN
     # LLVM permits another payload for a NaN, and the term of G_FLDEXP keeps it.
     scaled = [*convert, constant("k", 4), "%g:_(f32) = COPY $vgpr0", "%r:_(f32) = G_FLDEXP %g, %k(i32)"]
-    yield "scaled_input", [*scaled], [*scaled, "%u:_(f32) = COPY %f(f32)"], "unsupported G_UITOFP"
+    yield "scaled_input", [*scaled], [*scaled, "%u:_(f32) = COPY %f(f32)"], PROVED
+    yield "scaled_other", [*scaled], [*scaled[:-1], "%r:_(f32) = G_FLDEXP %g, %x(i32)"], UNKNOWN
 
 
 def module(functions):
@@ -145,12 +145,12 @@ def run(*args, code):
 
 def main():
     known = {name: (old, new, want, ty[0] if ty else "i32") for name, old, new, want, *ty in (*conversions(), *carries(), *divisions())}
-    refused = {name: (old, new, reason, "f32") for name, old, new, reason in gaps()}
+    opaque = {name: (old, new, want, "f32") for name, old, new, want in kept()}
     for side, path in enumerate(("division-before.mir", "division-after.mir")):
-        Path(path).write_text(module({name: (row[side], row[3]) for name, row in (known | refused).items()}))
+        Path(path).write_text(module({name: (row[side], row[3]) for name, row in (known | opaque).items()}))
     report = run("diff", "division-before.mir", "division-after.mir", "--forward", "--strict-ci", "--output", evidence, code=4)
     rows = report["runs"][0]["functions"]
-    assert rows.keys() == known.keys() | refused.keys()
+    assert rows.keys() == known.keys() | opaque.keys()
     wrong = {}
     for name, (_, new, want, _) in known.items():
         row = rows[name]
@@ -166,9 +166,10 @@ def main():
         if want == PROVED:
             claim = (evidence / row["claim"]).read_text()
             assert (f'.call "{RCP}" 32 32 32 Reciprocal.run' in claim) == site, name
-    for name, (*_, reason, _) in refused.items():
-        if (rows[name]["status"], rows[name]["reason"]) != ("UNSUPPORTED", reason):
-            wrong[name] = rows[name]["status"], rows[name]["reason"]
+    for name, (*_, want, _) in opaque.items():
+        row = rows[name]
+        if row["status"] != want or not row.get("opaque") or "approximate" in row:
+            wrong[name] = row["status"], row.get("reason")
     assert not wrong, json.dumps(wrong, indent=1)
     # With the two directions, the old side of one claim has the reciprocal. That claim has no answer.
     name = "reciprocal_one"

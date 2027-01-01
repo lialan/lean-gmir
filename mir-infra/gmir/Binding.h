@@ -216,12 +216,20 @@ void linkRangedProgram(raw_ostream &, const A &Pair, const A &Inputs,
 void emitWaveClaim(raw_ostream &, const O &, bool Choice, bool Negative);
 void emitWaveProof(raw_ostream &, const O &, bool);
 bool isOpaqueFunction(StringRef Op);
+// The operation has a model, but not in each function. G_FLDEXP has one only if
+// its first operand is not a NaN. G_AMDGPU_RCP_IFLAG has one only on the new
+// side.
+inline bool isPartialOperation(StringRef Op) {
+  return Op == "G_FLDEXP" || isReciprocal(Op);
+}
 struct OpaquePair {
   Pair Pairing;
   A Operations;
   std::string Unsupported, Unproved;
 };
-std::optional<OpaquePair> bindOpaque(const Pair &P);
+// \p Partial adds the operations of isPartialOperation to the tier. They then
+// have no model in this pair.
+std::optional<OpaquePair> bindOpaque(const Pair &P, bool Partial);
 const A *opaquePrograms(const O &Binding);
 // The pair after the replacement of each instruction that LLVM defines by
 // other ones. `FreeOrder` lists the reductions of the old side for which one

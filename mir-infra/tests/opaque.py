@@ -405,10 +405,63 @@ PARTIAL = {"fract_types": pair([FRACTION, *SMALL], None, ["r", ("e", "i32")])}
 PARTIAL_OPEN = {"fract_one_side": changed([*STEPS, *SMALL], [FRACTION, *SMALL], "fract", ["r", ("e", "i32")])}
 OLDER = dict(tail=TAIL.replace("gfx1250", "gfx900").replace(' "target-features"="+wavefrontsize32"', ""))
 
+# These operations have a model with limits. They are in this tier only if the function has no binding with the model. The model of
+# G_FLDEXP is not for a function with arithmetic, because a NaN has more than one result. G_AMDGPU_RCP_IFLAG has no model on the old side.
+RCP, RCP2 = "%r:_(f32) = G_AMDGPU_RCP_IFLAG %x", "%s:_(f32) = G_AMDGPU_RCP_IFLAG %x"
+
+
+def ldexp(value="%x", exponent="%n", result="r", flags=""):
+    return f"%{result}:_(f32) = {flags}G_FLDEXP {value}, {exponent}(i32)"
+
+
+LANES = ["%g:_(<2 x i32>) = G_BUILD_VECTOR %n(i32), %c15(i32)"]
+ALSO = "%b:_(f32) = G_FADD %x, %y"
+LIMITED = {
+    "ldexp": pair([ldexp(), ADD], None, ["a"]),
+    "ldexp_flags": pair([ldexp(flags="nnan "), ADD], None, ["a"]),
+    "ldexp_merged": pair([ldexp(), ldexp(result="s"), ALSO], [ldexp(), ALSO], (["r", "s", "b"], ["r", "r", "b"])),
+    "ldexp_log": pair([LOG, ldexp("%r", result="s"), ALSO], None, ["s", "b"]),
+    "ldexp_lanes": pair([*LANES, "%z:_(<2 x f32>) = G_FLDEXP %v, %g(<2 x i32>)", "%r:_(f32), %s:_(f32) = G_UNMERGE_VALUES %z(<2 x f32>)", ALSO],
+                        ["%i:_(f32), %j:_(f32) = G_UNMERGE_VALUES %v(<2 x f32>)", ldexp("%i"), ldexp("%j", "%c15", "s"), ALSO],
+                        ["r", "s", "b"]),
+    "reciprocal": pair([RCP], None, ["r"]),
+    "reciprocal_merged": pair([RCP, RCP2], [RCP], (["r", "s"], ["r", "r"])),
+    "reciprocal_sign": pair([RCP, "%a:_(f32) = G_FNEG %r", "%b:_(f32) = G_FNEG %a"], [RCP], (["b"], ["r"])),
+}
+
+
+def kept(old, new, name):
+    return pair([old, ALSO], [new, ALSO], ["r", "b"], "UNKNOWN", VALUE + name)
+
+
+LIMITED_OPEN = {
+    "ldexp_exponent": kept(ldexp(), ldexp(exponent="%c15"), "G_FLDEXP"),
+    "ldexp_value": kept(ldexp(), ldexp("%y"), "G_FLDEXP"),
+    "ldexp_added_flag": kept(ldexp(), ldexp(flags="nnan "), "G_FLDEXP"),
+    "ldexp_duplicated": pair([ldexp(), ALSO], [ldexp(), ldexp(result="s"), ALSO], (["r", "r", "b"], ["r", "s", "b"]), "UNKNOWN",
+                             VALUE + "G_FLDEXP"),
+    "ldexp_removed": pair([ldexp(), ALSO], [ALSO], (["r", "b"], ["x", "b"]), "UNKNOWN", VALUE + "G_FLDEXP"),
+    # The operand of the kept operation can be one of several NaN values, and the checker compares only exact values.
+    "ldexp_of_sum": pair([ALSO, ldexp("%b")], None, ["r"], "UNKNOWN", VALUE + "G_FLDEXP"),
+    "reciprocal_operand": kept(RCP, RCP.replace("%x", "%y"), "G_AMDGPU_RCP_IFLAG"),
+    "reciprocal_added_flag": kept(RCP, RCP.replace("G_", "nnan G_"), "G_AMDGPU_RCP_IFLAG"),
+    "reciprocal_duplicated": pair([RCP], [RCP, RCP2], (["r", "r"], ["r", "s"]), "UNKNOWN", VALUE + "G_AMDGPU_RCP_IFLAG"),
+    # The two instructions have different accuracy.
+    "reciprocal_other": kept(RCP, target("rcp"), "G_AMDGPU_RCP_IFLAG G_INTRINSIC llvm.amdgcn.rcp"),
+}
+LIMITED_REFUSED = {
+    "rounding_and_reciprocal": pair([ROUND, RCP], [RCP, ROUND], ["r"], "UNSUPPORTED",
+                                    "G_SET_ROUNDING can change the floating-point mode that G_AMDGPU_RCP_IFLAG uses"),
+    "rounding_and_ldexp": pair([ROUND, ldexp(), ADD], [ldexp(), ADD, ROUND], ["a"], "UNSUPPORTED",
+                               "G_SET_ROUNDING can change the floating-point mode that G_FADD uses"),
+    "reciprocal_and_store": pair([RCP, STORE], None, ["r"], "UNSUPPORTED", "unsupported G_AMDGPU_RCP_IFLAG"),
+}
+
 BOTH = {name: {**FUNCTIONS, **EVENTS}[name] for name in ("fsin", "fence", "target_log")}
 
 SETS = (("functions", FUNCTIONS, 0), ("events", EVENTS, 0), ("open", OPEN, 6), ("refused", REFUSED, 3), ("aarch64", SCALAR, 0, LINUX), ("foreign", FOREIGN, 3, LINUX),
         ("stepless", STEPLESS, 0, OLDER), ("stepless-open", STEPLESS_OPEN, 5, OLDER), ("stepless-refused", STEPLESS_REFUSED, 3, OLDER),
+        ("limited", LIMITED, 0), ("limited-open", LIMITED_OPEN, 5), ("limited-refused", LIMITED_REFUSED, 3),
         ("partial", PARTIAL, 0), ("partial-open", PARTIAL_OPEN, 5),
         ("both", BOTH, 0, dict(options=())))
 if sys.argv[1] == "prove":

@@ -1215,6 +1215,7 @@ the theorem is `opaqueVerified`. This tier is available only for
 | Approximate function | `G_FDIV`, `G_FREM` and `G_FSQRT` with the flag `afn` | The same as for a function. |
 | Intrinsic of AMDGPU | `G_INTRINSIC` with `llvm.amdgcn.cos`, `exp2`, `fdiv.fast`, `fma.legacy`, `fmed3`, `log`, `rcp`, `rcp.legacy`, `rsq`, `rsq.clamp`, `sin` or `sqrt`, and a scalar type | The same as for a function. |
 | Intrinsic of AMDGPU without its steps | `G_INTRINSIC` with `llvm.amdgcn.fract`, `fmul.legacy`, `div.scale`, `div.fmas` or `div.fixup`, and a scalar type | The same as for a function. These intrinsics have a [full meaning](#opcodes-of-amdgpu) with limits. This tier has them only if the function has no binding with the full meaning. |
+| Operation outside the limits of its model | `G_FLDEXP` and `G_AMDGPU_RCP_IFLAG` | The same as for a function. This tier has them only if the function has no binding with their model, for example `G_FLDEXP` of a value that can be a NaN, or `G_AMDGPU_RCP_IFLAG` on the old side. `G_AMDGPU_RCP_IFLAG` must be scalar. |
 | Condition on an object | `G_PTR_ADD` with the flag `inbounds` | The new code has no such condition, or a condition of the old code: equal pointer type, entry pointer, base and offset. See the pointers in the [list of the limits](#input-form-2-real-llvm-mir). |
 | Reduction with a free order | `G_VECREDUCE_FADD`, `G_VECREDUCE_FMUL`, `G_VECREDUCE_FMAX`, `G_VECREDUCE_FMIN`, `G_VECREDUCE_FMAXIMUM`, `G_VECREDUCE_FMINIMUM`, `G_VECREDUCE_FMAXIMUMNUM`, `G_VECREDUCE_FMINIMUMNUM` | The same as for a function. For the `FMAX` and `FMIN` forms, see also [vector reductions](#floating-point-reductions-and-g_fmodf). |
 | Ordered effect | `G_READ_REGISTER`, `G_WRITE_REGISTER`, `G_READCYCLECOUNTER`, `G_READSTEADYCOUNTER`, `G_VASTART`, `G_VAARG`, `G_DYN_STACKALLOC`, `G_STACKSAVE`, `G_STACKRESTORE`, `G_PREFETCH`, `G_FENCE`, `G_TRAP`, `G_UBSANTRAP`, `G_DEBUGTRAP`, `G_MEMCPY_INLINE` (see [block copies](#block-copies-and-fills)), `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS` (barriers of AMDGPU), `G_GET_FPENV`, `G_SET_FPENV`, `G_RESET_FPENV`, `G_GET_FPMODE`, `G_SET_FPMODE`, `G_RESET_FPMODE`, `G_GET_ROUNDING`, `G_SET_ROUNDING` | Both sides have the same effects with equal attributes and operand values, in the same order. |
@@ -1294,7 +1295,8 @@ These opcodes have a full meaning. The three columns are the function path of
   result in the limit, and two instructions with one operand can have different results. If the operand or its reciprocal
   can be denormal, or if the operand is negative, zero or not finite, each result is possible. The report has the field
   `approximate`. There is no counterexample, so a wrong lowering is `UNKNOWN`. The lowering of a `G_UDIV` or
-  `G_UREM` is `UNKNOWN` too. With the opcode on the old side, or with an instruction flag, the function is `UNSUPPORTED`.
+  `G_UREM` is `UNKNOWN` too. With the opcode on the old side, or with an instruction flag, the function has no such model. It can
+  still be in the [preservation tier](#operations-without-a-bit-exact-meaning).
 - **The floating-point intrinsics.** These limits are for the full meaning. A function outside them can still be in the
   [preservation tier](#operations-without-a-bit-exact-meaning), and its result is then `PROVED` or `UNKNOWN`. If the function
   is also outside the limits of that tier, the result is `UNSUPPORTED` with the limit of the full meaning as the reason.

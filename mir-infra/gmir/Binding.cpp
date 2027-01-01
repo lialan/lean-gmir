@@ -1095,8 +1095,13 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
               {"widths", std::move(s.inputs)},
               {"exit", left},
               {"effects", std::move(Programs)}};
-    if (auto Site = llvm::find_if(
-            now.nodes, [](const Node &N) { return isReciprocal(N.op); });
+    // A kept operation of the preservation tier has no model here.
+    if (auto Site =
+            llvm::find_if(now.nodes,
+                          [&now](const Node &N) {
+                            return isReciprocal(N.op) &&
+                                   !now.mi(&N - now.nodes.data()).get("opaque");
+                          });
         Site != now.nodes.end())
       Binding["approximate"] = A{Site->op};
     if (Effects.ReadFP) {
@@ -1632,8 +1637,9 @@ static std::string scalableUse(const Pair &P) {
   return {};
 }
 
-static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
-                      StringRef Profile, bool ComposeRegions) {
+// \p Partial: see bindOpaque.
+static V bindTiers(const Pair &P, const O &Analysis, O &Location,
+                   StringRef Profile, bool ComposeRegions, bool Partial) {
   O First;
   auto Binding = bindPrograms(P, Analysis, First, Profile, ComposeRegions);
   auto Kind = [](const V &B) { return str(obj(B), "kind"); };
@@ -1641,7 +1647,7 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
   // The preservation claim has no place for the entry facts of an interface.
   if (Kind(Binding) == "UNSUPPORTED" &&
       !object(obj(P.old), "facts").get("interface"))
-    Opaque = bindOpaque(P);
+    Opaque = bindOpaque(P, Partial);
   if (!Opaque) {
     Location = std::move(First);
     if (Kind(Binding) != "UNSUPPORTED")
@@ -1702,6 +1708,30 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
     return Gap("UNKNOWN", Opaque->Unproved);
   Result["opaque"] = std::move(Opaque->Operations);
   return Binding;
+}
+
+// An operation with a model of limited use is in the preservation tier only if
+// the two functions have no other binding. So this changes no other answer.
+static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
+                      StringRef Profile, bool ComposeRegions) {
+  auto Binding = bindTiers(P, Analysis, Location, Profile, ComposeRegions,
+                           /*Partial=*/false);
+  auto HasPartial = [](const V &Endpoint) {
+    return llvm::any_of(array(object(obj(Endpoint), "facts"), "mi"),
+                        [](const V &MI) {
+                          return isPartialOperation(str(obj(MI), "mnemonic"));
+                        });
+  };
+  if (str(obj(Binding), "kind") != "UNSUPPORTED" ||
+      (!HasPartial(P.old) && !HasPartial(P.now)))
+    return Binding;
+  O Place;
+  auto Kept = bindTiers(P, Analysis, Place, Profile, ComposeRegions,
+                        /*Partial=*/true);
+  if (str(obj(Kept), "kind") == "UNSUPPORTED")
+    return Binding;
+  Location = std::move(Place);
+  return Kept;
 }
 
 // Use the instructions of the input file in the binding and the report.

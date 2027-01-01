@@ -58,9 +58,27 @@ static const O *opaqueIntrinsic(const O &MI) {
     return nullptr;
   }
 }
-static bool isOpaqueValue(const O &MI) {
-  return isOpaqueFunction(str(MI, "mnemonic")) || isApproximate(MI) ||
-         opaqueIntrinsic(MI);
+// G_FLDEXP: "If the first argument is NaN or infinite, the same value is
+// returned" (LangRef, llvm.ldexp) does not say if the bits of the NaN stay.
+// G_AMDGPU_RCP_IFLAG selects V_RCP_IFLAG_F32, which has no memory access, no
+// side effect and no other operand, as llvm.amdgcn.rcp. So each is a function
+// of its operands, the CPU and the floating-point mode.
+static bool isOpaqueValue(const O &MI, bool Partial) {
+  auto Op = str(MI, "mnemonic");
+  return isOpaqueFunction(Op) || isApproximate(MI) || opaqueIntrinsic(MI) ||
+         (Partial && isPartialOperation(Op));
+}
+
+// The instruction that computes the result is different for each CPU, and it
+// reads the mode register.
+static void printDeviceState(raw_ostream &OS, const O &Facts) {
+  const auto &Mode = object(Facts, "amdgpu");
+  OS << " " << str(Facts, "cpu");
+  for (const auto *Key :
+       {"fp32Input", "fp32Output", "fp64FP16Input", "fp64FP16Output"})
+    OS << " " << str(Mode, Key);
+  for (const auto *Key : {"ieee", "dx10Clamp"})
+    OS << " " << Key << "=" << flag(Mode, Key);
 }
 
 // A named register can be the mode register, and a target intrinsic can write
@@ -103,6 +121,7 @@ struct Unit {
 };
 struct Side {
   const Graph &G;
+  bool Partial;
   StringRef MIR, Module;
   std::string Error;
   std::map<unsigned, std::string> Types;
@@ -188,20 +207,11 @@ struct Side {
         if (!Pure && !keepsExecutionMask(*Intrinsic))
           return fail(I, *Intrinsic + " can have an effect without a model");
         OS << " " << *Intrinsic << "#" << num(Op, "intrinsicID");
-        // The instruction that computes the result is different for each CPU,
-        // and it reads the mode register.
         // V_DIV_FIXUP_F16 also reads the bit FP16_OVFL, which the facts do not
         // have. Both sides start with an equal bit, and bindOpaque refuses a
         // function that writes the mode register.
-        if (Pure) {
-          const auto &Mode = object(G.facts, "amdgpu");
-          OS << " " << str(G.facts, "cpu");
-          for (const auto *Key :
-               {"fp32Input", "fp32Output", "fp64FP16Input", "fp64FP16Output"})
-            OS << " " << str(Mode, Key);
-          for (const auto *Key : {"ieee", "dx10Clamp"})
-            OS << " " << Key << "=" << flag(Mode, Key);
-        }
+        if (Pure)
+          printDeviceState(OS, G.facts);
       } else if (G.nodes[I].op == "G_READ_REGISTER" ||
                  G.nodes[I].op == "G_WRITE_REGISTER") {
         auto Reg = registerName(I);
@@ -215,6 +225,8 @@ struct Side {
       } else
         return fail(I, "unsupported operand kind");
     }
+    if (isReciprocal(G.nodes[I].op))
+      printDeviceState(OS, G.facts);
     if (const auto *Extra = MI.getObject("extra")) {
       if (const auto *Other = Extra->getArray("other"))
         return fail(I,
@@ -251,7 +263,7 @@ struct Side {
       const auto &N = G.nodes[I];
       const auto &MI = G.mi(I);
       const auto &Ops = array(MI, "operands");
-      if (isOpaqueValue(MI) || isOpaqueEvent(N.op)) {
+      if (isOpaqueValue(MI, Partial) || isOpaqueEvent(N.op)) {
         if (isOpaqueEvent(N.op)) {
           First = First.value_or(I);
           Last = I;
@@ -409,16 +421,23 @@ struct Side {
           Uses.empty() || (Target && !intrinsicOperands(I, ID, Defs, Uses)))
         return fail(I, "unsupported operands");
       Lanes = Shapes.at(Defs[0]).Count;
-      // IntrinsicsAMDGPU.td gives no meaning to a vector operand.
-      if (Lanes != 1 && G.nodes[I].op == "G_INTRINSIC")
+      // IntrinsicsAMDGPU.td gives no meaning to a vector operand, and
+      // V_RCP_IFLAG_F32 has one f32 operand.
+      if (Lanes != 1 &&
+          (G.nodes[I].op == "G_INTRINSIC" || isReciprocal(G.nodes[I].op)))
         return fail(I, "unsupported vector operand");
       for (unsigned Reg : Defs)
         if (!Scale && Types.at(Reg) != Types.at(Defs[0]))
           return fail(I, "unsupported operands");
+      if (G.nodes[I].op == "G_FLDEXP" && Uses.size() != 2)
+        return fail(I, "unsupported operands");
       for (auto [J, Reg] : llvm::enumerate(Uses)) {
         bool Single = (J && G.nodes[I].op == "G_FPOWI") || (J == 3 && Sum);
-        if (Single ? Shapes.at(Reg).Count != 1
-                   : Types.at(Reg) != Types.at(Defs[0]))
+        // Each lane of G_FLDEXP has its own exponent.
+        bool Exponent = J == 1 && G.nodes[I].op == "G_FLDEXP";
+        if (Single     ? Shapes.at(Reg).Count != 1
+            : Exponent ? Shapes.at(Reg).Count != Lanes
+                       : Types.at(Reg) != Types.at(Defs[0]))
           return fail(I, "unsupported operands");
         StringRef Type = Types.at(Reg);
         if (Type.consume_front("<"))
@@ -492,7 +511,7 @@ static void annotate(V &Endpoint, const std::vector<Unit> &Units,
   Facts["opaqueSlots"] = A(Slots);
 }
 
-std::optional<OpaquePair> bindOpaque(const Pair &P) {
+std::optional<OpaquePair> bindOpaque(const Pair &P, bool Partial) {
   Graph Old(P.old), New(P.now);
   OpaquePair Result{P, {}, {}, {}};
   bool Pure = false, Events = false, Target = false;
@@ -502,16 +521,17 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
     for (auto [I, N] : llvm::enumerate(G->nodes)) {
       bool Approximate = isApproximate(G->mi(I));
       const auto *Intrinsic = opaqueIntrinsic(G->mi(I));
-      Pure |= isOpaqueValue(G->mi(I));
+      Pure |= isOpaqueValue(G->mi(I), Partial);
       Events |= isOpaqueEvent(N.op);
-      Target |= Intrinsic != nullptr;
+      Target |= Intrinsic != nullptr || (Partial && isReciprocal(N.op));
       if (Approximate)
         Names.insert(N.op + " with the flag afn");
       else if (N.op == InBoundsCheck)
         Names.insert("G_PTR_ADD with the flag inbounds");
       else if (Intrinsic)
         Names.insert(N.op + " " + str(*Intrinsic, "intrinsic"));
-      else if (isOpaqueFunction(N.op) || isOpaqueEvent(N.op))
+      else if (isOpaqueFunction(N.op) || isOpaqueEvent(N.op) ||
+               (Partial && isPartialOperation(N.op)))
         Names.insert(N.op);
       else if (flag(G->mi(I), "load") || flag(G->mi(I), "store") ||
                flag(G->mi(I), "call"))
@@ -563,7 +583,8 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
     return Refuse("function too large for " + *Names.begin());
   auto OldText = str(A0, "mir"), NewText = str(B0, "mir");
   auto Module = str(A0, "module");
-  Side Left{Old, OldText, Module}, Right{New, NewText, Module};
+  Side Left{Old, Partial, OldText, Module};
+  Side Right{New, Partial, NewText, Module};
   std::map<std::string, unsigned> Numbers;
   for (auto *S : {&Left, &Right})
     if (!S->read(Numbers))
