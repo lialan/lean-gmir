@@ -22,6 +22,7 @@ GENERATORS = set("random _random secrets urandom getrandom rand randbits randbyt
 # One normalized statement per entry. Only the concrete site (or a data
 # field with a forbidden spelling) can match, never an import or generator.
 EXCEPTIONS = {
+    ("GMIR/BoundedOmega.lean", "prove", "8fcbda6a85e3fad7af86f553"): "tactic on the supplied proof goal using omegaBounded",
     ("GMIR/MemoryTwin.lean", "run", "017157f3e4936cb2663f92ee"): "the meaning of a trail of memory accesses, for its theorem only",
     ("GMIR/Separate/Circuit.lean", "free", "04e1a9e2abfdd3349a2ebcb4"): "docs/zero-fuzzing.md, C++ driver: the variables of the circuit that no gate defines",
     ("GMIR/Separate/Circuit.lean", "decode", "8acce833358940dce1c8f942"): "docs/zero-fuzzing.md, C++ driver: execute each gate of the circuit for the model of the search",
@@ -303,7 +304,7 @@ EXCEPTIONS = {
     ("GMIR/VectorLanes.lean", "reduce", "c58790a054c428d33a332cbc"): "reduce the user lanes with their declared operation",
     ("GMIR/VectorLanes.lean", "lower", "bd1343bd1b128ee7a3f7f4dd"): "substitute the user lane registers in the vector rule",
     ("GMIR/VectorPairs.lean", "lower", "1a2013d6f0af41955b1fad37"): "lower each lane of the supplied user vector pair",
-    ("GMIR/WordArith.lean", "", "3f5a93169e3d1ff87716e9d1"): "tactic on the supplied proof goal using dropMeaning",
+    ("GMIR/WordArith.lean", "", "f049677c550bada657de02a1"): "tactic on the supplied proof goal using dropMeaning",
     ("GMIR/WordFolds.lean", "", "d381834ecbfffb29ed2ab14e"): "tactic on the supplied proof goal using wordFacts",
     ("GMIR/WordSym.lean", "mkBin", "c24d202f0b5bb6e8456632d7"): "reduce literals from the supplied user expression",
     ("GMIR/WordSym.lean", "eval", "c1af8e9159ac8958c9f71a43"): "evaluate normalized expressions in the certificate environment",

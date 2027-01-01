@@ -185,6 +185,7 @@ import GMIR.KernelRfl
 import GMIR.LaneIndex
 import GMIR.NarrowWords
 import GMIR.CarryChain
+import GMIR.BoundedOmega
 import GMIR.WordArith
 import GMIR.Within
 import GMIR.LaneLift

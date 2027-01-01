@@ -1,3 +1,4 @@
+import GMIR.BoundedOmega
 import GMIR.NarrowWords
 
 /-!
@@ -242,7 +243,8 @@ macro_rules
       Bool.false_eq_true, ↓reduceIte]
     dropFlag))
 
-/-- Equality of two words with literal widths, as linear arithmetic over the values of the inputs. -/
+/-- Equality of two words with literal widths, as linear arithmetic over the values of the inputs.
+A wrong pair gives a false goal. For such a goal `omega` of Lean has no limit, so the last step is `omegaBounded`. -/
 syntax "wordArith" : tactic
 macro_rules
   | `(tactic| wordArith) => `(tactic| (
@@ -258,7 +260,7 @@ macro_rules
       | (wordConditions; wordCases <;> simp only [Refines] <;> apply BitVec.eq_of_toNat_eq)
     all_goals wordConditions
     all_goals wordCases
-    all_goals omega))
+    all_goals omegaBounded))
 theorem known_zero {x f z : BitVec w} (a : x &&& f = 0) (b : f &&& z = z) : x &&& z = 0 := by
   rw [← b, ← BitVec.and_assoc, a]; simp
 
