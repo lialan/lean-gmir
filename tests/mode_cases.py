@@ -352,6 +352,15 @@ LIMITS = {
 }
 
 
+# A known limit (docs/supported.md): AMDGPU does not support `positivezero`, so the product gives no verdict in this mode. The tables
+# keep the verdict of LangRef.md.
+POSITIVE_ZERO = "unsupported floating-point environment"
+
+
+def undecided(attribute):
+    return "positivezero" in (attribute or "")
+
+
 def limited(line=None, twice=False):
     """A function that negates `$vgpr0`, with one more instruction. `twice` gives another correct form of the negation."""
     code = ["%5:_(f32) = G_FNEG %1", "%6:_(f32) = G_FNEG %5", "%3:_(f32) = G_FNEG %6"] if twice else ["%3:_(f32) = G_FNEG %1"]

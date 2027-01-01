@@ -62,12 +62,16 @@ std::optional<V> fpEnvironment(const O &Side, StringRef Name, bool Selection) {
       return std::nullopt;
     return V("ieee-preserve");
   }
-  // SIMode serializes only whether each mode is PreserveSign. In
-  // particular a true bit cannot distinguish IEEE from PositiveZero.
+  // SIMode serializes only whether each mode is PreserveSign, so a true bit
+  // also stands for PositiveZero. The passes that read the IR attribute then
+  // flush to +0, but fpDenormModeSPValue() gives FLUSH_NONE, so the device and
+  // the passes that read the machine mode keep subnormals. AMDGPUUsage.md calls
+  // this behavior undefined. A claim in one of the two modes is false in the
+  // other one.
   O Modes;
   auto Check = [&](StringRef Key, DenormalMode::DenormalModeKind Mode) {
     if (Mode == DenormalMode::Invalid || Mode == DenormalMode::Dynamic ||
-        (Selection && Mode == DenormalMode::PositiveZero))
+        Mode == DenormalMode::PositiveZero)
       return false;
     const auto *Serialized =
         Mode == DenormalMode::PreserveSign ? "preserve-sign" : "ieee";
@@ -396,8 +400,6 @@ StringRef flushMode(const O &Env, unsigned Width, bool Input) {
                            : (Input ? "fp64FP16Input" : "fp64FP16Output"));
   if (Mode == "preservesign")
     return ".preserveSign";
-  if (Mode == "positivezero")
-    return ".positiveZero";
   assert(Mode == "ieee");
   return ".ieee";
 }

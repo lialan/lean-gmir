@@ -44,7 +44,7 @@ ENVIRONMENTS = {
 ENVIRONMENT_LIMITS = {
     **{n: Limit(want, "UNSUPPORTED", "requires typed IEEE conversion with preserved denormals")
        for n, want in (("f32_flush", PROVED), ("all_flush", PROVED), ("flush_refuted", REFUTED))},
-    "positive_zero": Limit(PROVED, "UNSUPPORTED", "requires preserved denormals for floating-point operation")}
+    "positive_zero": Limit(PROVED, "UNSUPPORTED", "unsupported floating-point environment")}
 
 
 def in_environment(name, lines, function="f"):

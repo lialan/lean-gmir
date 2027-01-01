@@ -335,7 +335,7 @@ class Expander {
   //
   // An operand that is not a free value can have another form
   // (FreeOperands.cpp).
-  void findOpen(const O *Env) {
+  void findOpen() {
     // The instructions with a flag, and the constants, that reach each
     // instruction. The path can have operations of all kinds.
     std::vector<std::set<unsigned>> Reach(Insts.size());
@@ -419,12 +419,6 @@ class Expander {
         // The other operand of the sum can be the value of a second product.
         if (OtherConstant)
           return Alone(Contract, "permits a fusion with a constant product");
-        // The fused difference has a negation, and the zero of a negated
-        // subnormal value has the sign of the value or is positive.
-        if (Op.Base == "G_FSUB" && Env &&
-            flushMode(*Env, integer(MI[1]), /*Input=*/true) == ".positiveZero")
-          return Alone(Contract, "permits another negation in this denormal "
-                                 "mode");
         if (UsedTwice.count(I))
           return Alone(Contract, "permits a different rewrite for each use");
         continue;
@@ -537,7 +531,7 @@ public:
     } else {
       Rename(S.Program["location"]);
     }
-    findOpen(Env);
+    findOpen();
     S.Program["insts"] = std::move(Out);
     S.Program.erase("licences");
     S.Program.erase("grouped");

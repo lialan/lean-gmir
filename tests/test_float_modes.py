@@ -145,6 +145,9 @@ class Production(unittest.TestCase):
                     self.assertTrue(row["reason"], row)      # An open pair also names a reason.
                     unanswered(self, row, again)
                     continue
+                if mode_cases.undecided(CASES[name][1]):
+                    native_report.at_limit(self, row, native_report.Limit(want, "UNSUPPORTED", mode_cases.POSITIVE_ZERO), again)
+                    continue
                 self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want))
                 self.assertEqual(row["function"]["axioms"], AXIOMS)

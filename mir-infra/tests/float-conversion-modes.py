@@ -15,7 +15,7 @@ def check():
     cases = mode_cases.build()
     names = ("input_sign", "input_positive", "output_preserve", "output_kept",
              "output_sign", "output_choice", "output_merge", "output_split",
-             "canonicalize_output", "canonicalize_output_kept", "trip_f16_flush32",
+             "canonicalize_output", "canonicalize_output_kept", "canonicalize_sign", "trip_f16_flush32",
              "trip_f16_flush", "trip_bf16_flush32", "split_flush32", "dynamic")
     paths = []
     for side in (2, 3):
@@ -29,12 +29,13 @@ def check():
     rows = run["functions"]
     assert rows.keys() == set(names)
     for name, row in rows.items():
-        want = "UNSUPPORTED" if name == "dynamic" else cases[name][4] or "UNKNOWN"
+        refused = name == "dynamic" or mode_cases.undecided(cases[name][1])
+        want = "UNSUPPORTED" if refused else cases[name][4] or "UNKNOWN"
         assert row["status"] == want and row["direction"] == "new_refines_old", (name, row)
         if want in ("PROVED", "REFUTED"):
             assert row["scope"] == "Function" and row["theorem"] == "programVerified"
         else:
-            assert row["reason"]
+            assert row["reason"] == mode_cases.POSITIVE_ZERO if refused else row["reason"], (name, row)
     # The operands are constants. The new side can give only one other value.
     assert [end[2] for end in rows["output_choice"]["witness"][1]] == [[1], [0]]
     for name in ("output_split", "split_flush32"):

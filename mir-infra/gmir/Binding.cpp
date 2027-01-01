@@ -980,6 +980,18 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       Locate(OldOK ? now : old, *s.CurrentMI);
     return gap(s.error);
   }
+  // G_FLDEXP and the parts of frexp have a model in the mode of the machine
+  // function. A floating-point program has the same test below.
+  auto ReadsMode = [](const Graph &G) {
+    return llvm::any_of(G.nodes, [&G](const Node &N) {
+      return N.op == "G_FLDEXP" && !G.mi(&N - G.nodes.data()).get("opaque");
+    });
+  };
+  if (gpu && !Interface &&
+      (Effects.Frexp || ReadsMode(old) || ReadsMode(now)) &&
+      (!fpEnvironment(a, str(P.identity, "fn")) ||
+       !fpEnvironment(b, str(P.identity, "fn"))))
+    return gap("unsupported floating-point environment");
   if (!s.Ranged.empty() && s.Vector)
     return gap(*s.Ranged.begin() + ": the range of its operands has no claim "
                                    "in a function with vectors");

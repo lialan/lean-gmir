@@ -13,6 +13,11 @@
    "unsupported control or effect": "c05_branches c05_branches_back c05_changed c06_before_the_loop c06_each_iteration c06_each_undefined c06_sunk c06_use_sunk c17_changed c17_multi_block"
   }
  },
+ "test_dfp.SelectFold": {
+  "UNSUPPORTED": {
+   "unsupported floating-point environment": "signed_zero"
+  }
+ },
  "test_flags.Production": {
   "UNKNOWN": {
    "kernel did not discharge the complete claim": "or_disjoint_is_add or_disjoint_is_xor or_masked"
@@ -21,7 +26,8 @@
  "test_float_minmax.Production": {
   "UNSUPPORTED": {
    "IMPLICIT_DEF: %0 depends on a register without a value, and it has more than one use": "fmad_lack_same",
-   "IMPLICIT_DEF: %1 depends on a register without a value, and it has more than one use": "fmad_lack_factors fmad_lack_factors_back"
+   "IMPLICIT_DEF: %1 depends on a register without a value, and it has more than one use": "fmad_lack_factors fmad_lack_factors_back",
+   "unsupported floating-point environment": "fmaximum_mode_sign_wrong fmaximumnum_mode_sign_wrong fmaxnum_ieee_mode_sign_wrong fmaxnum_mode_relaxed_plus fmaxnum_mode_sign_wrong fminimum_mode_sign_wrong fminimumnum_mode_sign_wrong fminnum_ieee_mode_sign_wrong fminnum_mode_relaxed_plus fminnum_mode_sign_wrong"
   }
  }
 }

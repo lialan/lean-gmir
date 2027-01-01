@@ -588,6 +588,12 @@ each row in `notChecked` as an open question. The [reference](reference.md#the-o
   even. The model has no dynamic rounding mode and no observable exception flags. If the attributes of the LLVM IR function and the mode
   of the machine function contradict each other, the result is `UNSUPPORTED` with the reason `unsupported floating-point environment`, also
   for an operation that does not depend on the mode, for example `G_IS_FPCLASS`.
+  An AMDGPU function with floating-point arithmetic and the denormal mode `positivezero` or `dynamic` gets the same result. For
+  `positivezero`, the passes that read the attribute of the LLVM IR function use the value +0 for a denormal value, but the
+  device keeps the denormal value. LLVM documents the behavior of the device as undefined in this mode
+  (`llvm/docs/AMDGPUUsage.md`, line 8131 in the pinned source). So a proof or a counterexample in one of these two modes can be
+  wrong in the other one. The models of `G_FLDEXP` and of `llvm.amdgcn.frexp.mant` and `llvm.amdgcn.frexp.exp` have the same
+  condition. Without its model, `G_FLDEXP` is a function without a known meaning, and then the two sides need equal calls.
 - **Equal operands give equal NaNs in two lanes of an AMDGPU wave.** If one instruction has equal operands in two lanes and its
   result is a NaN, the sign and the payload are equal in the two lanes. See [NaN results](#nan-results).
 - **The result is for generic MIR and not for the final code.** Selection and
@@ -1965,8 +1971,7 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   - Each operand is a **free value** (see below). A constant is not a free value: it can be the value of a product that a
     compiler folded. For a `G_FADD` or `G_FSUB`, one operand can also be a `G_FMUL` in the same block. The operands of this `G_FMUL` are then
     free values that do not have a common input.
-  - If the sum and its product both have `contract`, both have `nsz` or none of them has it. For a `G_FSUB`, the function does not
-    flush operands to a positive zero.
+  - If the sum and its product both have `contract`, both have `nsz` or none of them has it.
   - If the sum and its product both have `contract`, the sum has one use. LLVM does not say if two uses of one value can have
     different rewrites, and a pass can copy the instruction. A later value that depends on the sum also has one use. The words of
     one value that the function returns in two registers are one use. A use counts as two uses if it can run again before the

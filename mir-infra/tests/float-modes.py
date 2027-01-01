@@ -7,6 +7,7 @@ import sys
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "tests"))
 import float_minmax_cases as modes
+from mode_cases import POSITIVE_ZERO, undecided
 
 gm = ".lake/build/bin/gmir"
 # One IMPLICIT_DEF register is in several operands. TargetOpcodes.def: each use "may observe a different value". No model of
@@ -34,6 +35,10 @@ def check_modes():
             reason = f"IMPLICIT_DEF: {REFUSED[name]} depends on a register without a value, and it has more than one use"
             assert (row["status"], row["reason"]) == ("UNSUPPORTED", reason), (name, row)
             continue
+        if undecided(cases[name][4]):
+            assert (row["status"], row["reason"]) == ("UNSUPPORTED", POSITIVE_ZERO), (name, row)
+            assert "environment" not in row, (name, row)
+            continue
         if want is None:
             want = "UNKNOWN"
         elif want not in ("PROVED", "REFUTED"):
@@ -48,10 +53,11 @@ def check_modes():
         "fp64FP16Input": "preservesign", "fp64FP16Output": "ieee"}
     assert rows["mode_f32_base"]["environment"]["fp32Input"] == "ieee"
     assert rows["mode_f32_single"]["environment"]["fp64FP16Input"] == "ieee"
-    row = rows["fminnum_mode_sign_wrong"]
-    assert row["environment"]["fp32Input"] == "positivezero"
-    # The operands are constants and the new side has no choice, so there is only one witness.
-    assert [end[2] for end in row["witness"][1]] == [[0x80000001], [0x80000000]]
+    row = rows["fminnum_mode_input_wrong"]
+    assert row["environment"]["fp32Input"] == "preservesign"
+    # The operands are constants, the old side can only give 0 or 1, and the new side has no choice. The witness has the value 1.
+    assert [end[2] for end in row["witness"][1]] == [[1], [2]]
+    assert sum(undecided(c[4]) for c in cases.values()) == 18
 
 
 if sys.argv[1] == "prove":
