@@ -41,6 +41,9 @@ def check_pairs():
     assert len(rows) == 100 and rows.keys() == cases.keys()
     for name, row in rows.items():
         want = cases[name][3]
+        if name.startswith("untyped_"):
+            # An operation on s16 has the format IEEE half, and the new side removes the operation.
+            want = "REFUTED"
         if want not in ("PROVED", "REFUTED"):
             assert row["status"] == ("UNKNOWN" if name in wide.OPEN else "UNSUPPORTED"), row
             assert row["reason"]

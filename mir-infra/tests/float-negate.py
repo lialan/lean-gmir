@@ -40,9 +40,9 @@ def check_pass():
             assert "that is independent of the sign of a zero result with nsz: G_F" in row["reason"], row
         # The flags on the intermediate product of a non-fused MAD are unresolved.
         assert rows["test_fmad"]["status"] == "UNSUPPORTED"
-        # The s16 source of the extension does not specify half or bfloat.
-        assert rows["test_fpext"]["status"] == "UNSUPPORTED"
-        assert rows["test_fpext"]["reason"] == "requires typed floating-point operand"
+        # The s16 source of the extension has the format IEEE half. The tool has no proof for the folded negation.
+        assert rows["test_fpext"]["status"] == "UNKNOWN", rows["test_fpext"]
+        assert rows["test_fpext"]["reason"] == "kernel did not discharge the complete claim", rows["test_fpext"]
 
 
 def check_formats():
@@ -58,11 +58,11 @@ def check_formats():
         paths.append(path)
     run, = verify("negate-formats", "diff", *paths)
     rows = run["functions"]
-    for ty in ("bf16", "s16"):
-        assert rows[ty]["status"] == "UNSUPPORTED" and "IEEE" in rows[ty]["reason"], rows[ty]
-    # Only the sign of a zero can change.
-    pair, = counterexample(rows["s64"], [64], 1)
-    assert sorted(pair) == [0, 1 << 63]
+    assert rows["bf16"]["status"] == "UNSUPPORTED" and "IEEE" in rows["bf16"]["reason"], rows["bf16"]
+    # Only the sign of a zero can change. An operation on s16 has the format IEEE half.
+    for ty, width in (("s16", 16), ("s64", 64)):
+        pair, = counterexample(rows[ty], [max(width, 32)], 1)
+        assert sorted(pair) == [0, 1 << (width - 1)], rows[ty]
 
 
 if sys.argv[1] == "prove":
