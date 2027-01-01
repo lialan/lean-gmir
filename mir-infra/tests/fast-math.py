@@ -940,6 +940,8 @@ def lean(directory, changes, accepted):
 FILES = {name: CASES[name] for name in ("fuse", "split", "contract_dropped", "contract_new", "reassociate")}
 HALF = "fuse_product", "multiply_to_divide", "through_integer", "through_negation", "fuse_commuted", "swap_FADD_contract", "swap_FMUL_"
 FILES |= {name: CASES[name] for name in HALF}
+# The product in this file is an f16 operation. LLVM can calculate it in f32, so the flag gives no counterexample (c3a4c55c).
+FILES["fuse_product"] = (*CASES["fuse_product"][:2], N, "the flag contract of G_FMUL permits forms that have no model for this type")
 FILES["reciprocal"] = (QUOTIENT, ["%k:_(i32) = G_CONSTANT i32 1065353216", "%o:_(f32) = G_BITCAST %k(i32)", *inverse(A)[1:]], L, [A])
 
 if __name__ == "__main__" and sys.argv[1] == "prove":

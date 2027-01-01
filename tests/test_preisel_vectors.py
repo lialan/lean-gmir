@@ -57,7 +57,7 @@ def masked_shift(width, extension, mask):
 
 
 def selected_anyext(width, *, poison=False, change=None):
-    """Outputs 0 and 2 must see the same high bits from lane 0."""
+    """Outputs 0 and 2 are two uses of the high bits of lane 0."""
     ty = f"<2 x i{width}>"
     lines = ["%x = COPY $vgpr0", "%y = COPY $vgpr1", "%c:_(i1) = G_TRUNC %x(i32)"]
     if poison:
@@ -98,7 +98,8 @@ def cases():
     rows["shift_from_anyext"] = (*masked_shift(32, "G_ANYEXT", 0x3fffffff), "PROVED")
     rows["shared_select"] = selected_anyext(5), selected_anyext(7), "PROVED"
     rows["poison_select"] = selected_anyext(5, poison=True), selected_anyext(7, poison=True), "PROVED"
-    rows["split_select"] = selected_anyext(5), selected_anyext(7, change="G_XOR"), "REFUTED"
+    # LLVM can give outputs 0 and 2 different high bits, and the change inverts one of these bits. So there is no counterexample.
+    rows["split_select"] = selected_anyext(5), selected_anyext(7, change="G_XOR"), "UNKNOWN"
     rows["poison_copy"] = selected_anyext(5), selected_anyext(7, change="G_SHL"), "REFUTED"
     ty = "<16 x i32>"
     prefix = [f"%x{k} = COPY $vgpr{k}" for k in range(16)]
@@ -197,6 +198,11 @@ class Production(unittest.TestCase):
         for name, (_, _, want) in self.cases.items():
             with self.subTest(name):
                 row, replay = self.rows[name], self.replayed[name]
+                if want == "UNKNOWN":
+                    self.assertEqual((row["status"], row["function"]), (want, None), row)
+                    self.assertEqual((replay["status"], replay["claim"]["status"]), ("ACCEPTED", want))
+                    self.assertIsNone(replay["function"])
+                    continue
                 self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
                 self.assertEqual((replay["status"], replay["function"]["status"]), ("ACCEPTED", want))

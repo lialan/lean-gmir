@@ -206,7 +206,7 @@ def build():
         kept_diverges=(kept(wait=WAIT), kept(leave="false", wait=WAIT)),
         # No decision. The step 1 loop stops after 2^32 - n steps: a long run is not a divergence.
         open_slow=(lines(COUNT, step=-1), lines(COUNT, step=1)),
-        # The pin does not say if two uses of one G_IMPLICIT_DEF read one value.
+        # Two uses of one G_IMPLICIT_DEF can read two values, and the pair is correct in each reading.
         open_choice=tuple(fx.block(mask + "%u = G_IMPLICIT_DEF\n%t = G_XOR %b, %u\n%r = G_XOR %t, %u", "%r") for mask in (
             "%a = G_AND %x, #255\n%b = G_AND %a, #15\n", "%b = G_AND %x, #15\n")),
         invalid_block=(lines(COUNT, step=-1),

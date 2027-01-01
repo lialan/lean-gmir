@@ -857,8 +857,11 @@ These limits also apply:
   For each other difference of the properties the reason is `the two sides have different machine function properties`.
   - `PROVED` is about the values. It does not say that the instruction can have its operands in these banks. For example, an integer `G_ADD`
     with its result in `FPR` can be `PROVED`, and instruction selection can fail on it.
-  - Most functions with a load, more than one block or floating-point arithmetic have no profile for AArch64, with or without banks. So they
-    are `UNSUPPORTED` here too. The reason is often `requires single-block effect-free SSA`, also for one block with one load.
+  - A function with one block and one load on each side has a model. If the function only returns the loaded value and only the banks change,
+    the verdict is `PROVED`. A wrong change of the value is `REFUTED`. With an operation after the load, a right pair can be `UNKNOWN`,
+    for example a `G_ADD` of the loaded value to itself.
+  - Most functions with two loads, more than one block or floating-point arithmetic have no profile for AArch64, with or without banks. So
+    they are `UNSUPPORTED` here too. The reason is often `requires single-block effect-free SSA`.
 - **`RUN` lines.** `pass`, `--mir-checks`, `--pr` and `review` read the `RUN` line but
   do not start a shell. They accept a fixed list of `llc` options and at most
   256 jobs. A different `RUN` line is an error, or a skipped test in a PR.

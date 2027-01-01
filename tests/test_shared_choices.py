@@ -47,7 +47,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
 class Phis(unittest.TestCase):
     @unittest.skipUnless(fx.LLC, "set GMIR_LLC to run MachineVerifier")
     def test_two_phis_of_one_undefined_value(self):
-        """F27-112. A difference between the local inputs cannot decide the function in either direction."""
+        """F27-112. Each operand of a G_PHI is one use, so the two results can be different. The XOR is then not zero."""
         def diamond(result):
             lines = fx.number([
                 "bb.0:", "successors: %bb.1, %bb.2", "liveins: $vgpr0",
@@ -63,12 +63,15 @@ class Phis(unittest.TestCase):
 
         zero, xor = diamond("G_CONSTANT i32 0"), diamond("G_XOR %a, %b")
         with test_flags.slot(), test_flags.tempfile.TemporaryDirectory() as tmp:
-            for name, sides in (("new", (zero, xor)), ("old", (xor, zero))):
+            for name, sides, want in (("new", (zero, xor), REFUTED), ("old", (xor, zero), OPEN)):
                 with self.subTest(side=name):
                     rows, (manifest,) = run_texts(Path(tmp) / name, sides)
+                    self.assertEqual(manifest["status"], "ACCEPTED")
+                    if want == REFUTED:
+                        self.assertEqual((rows["f"]["status"], manifest["function"]["status"]), (REFUTED, REFUTED))
+                        continue
                     self.assertIn(rows["f"]["status"], native_report.OPEN)
                     self.assertTrue(rows["f"]["reason"])
-                    self.assertEqual(manifest["status"], "ACCEPTED")
                     self.assertIsNone(manifest["function"])
 
 

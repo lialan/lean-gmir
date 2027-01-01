@@ -205,7 +205,7 @@ class Environments(unittest.TestCase):
 
 @fx.real_library_check
 class Memory(unittest.TestCase):
-    """The memory program imports addition. Its site rule requires related operands in the same order."""
+    """The memory program imports addition. A proof can exchange the operands of a commutative operation."""
 
     @staticmethod
     def body(*code, value):
@@ -221,7 +221,7 @@ class Memory(unittest.TestCase):
         pairs = dict(
             exchanged=(compare("ogt", "%1", "%2"), compare("olt", "%2", "%1"), PROVED),
             other_relation=(compare("ogt", "%1", "%2"), compare("olt", "%1", "%2"), REFUTED),
-            addition=(add("%1", "%2"), add("%2", "%1"), "UNKNOWN"))
+            addition=(add("%1", "%2"), add("%2", "%1"), PROVED))
         texts = [float_cases.declared(memory_cases.module({n: p[side] for n, p in pairs.items()})) for side in (0, 1)]
         with tempfile.TemporaryDirectory() as tmp, slot():
             rows, manifests = run_legal(Path(tmp) / "0", texts)
@@ -229,11 +229,8 @@ class Memory(unittest.TestCase):
         for name, (_, _, want) in pairs.items():
             with self.subTest(name):
                 self.assertEqual(rows[name]["status"], replays[name]["claim"]["status"])
-                if want == "UNKNOWN":
-                    self.assertIn(rows[name]["status"], native_report.OPEN, rows[name])
-                else:
-                    self.assertEqual(rows[name]["status"], want, rows[name])
-                    self.assertTrue(native_report.stated(rows[name]["function"]), rows[name]["function"]["theorem"])
+                self.assertEqual(rows[name]["status"], want, rows[name])
+                self.assertTrue(native_report.stated(rows[name]["function"]), rows[name]["function"]["theorem"])
 
 
 if __name__ == "__main__":

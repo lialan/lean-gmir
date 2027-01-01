@@ -27,6 +27,7 @@ BLOCKS = [*ADD[:-1], "G_BR %bb.1", "bb.1:", ADD[-1]]
 QUAD = ["%0:_(f128) = COPY $q0", "%1:_(f128) = COPY %0(f128)", "$q0 = COPY %1(f128)"]
 PAIR = ["%0:_(<2 x i32>) = COPY $d0", "%1:_(<2 x i32>) = G_ADD %0, %0", "$d0 = COPY %1(<2 x i32>)"]
 LOAD = ["%0:_(p0) = COPY $x0", "%1:_(i32) = G_LOAD %0(p0) :: (load (i32))", "$w0 = COPY %1(i32)"]
+DOUBLED = [*LOAD[:2], "%2:_(i32) = G_ADD %1, %1", "$w0 = COPY %2(i32)"]
 WIDE = ["%0:_(i64) = COPY $x0", "%1:_(i128) = G_ANYEXT %0(i64)", "%2:_(i64) = G_TRUNC %1(i128)", "$x0 = COPY %2(i64)"]
 
 
@@ -70,9 +71,11 @@ CASES = {
     "liveness": (ADD, bank(ADD), BEFORE, AFTER | {"tracksRegLiveness": "false"}, U, PROPERTIES),
     "selected": (ADD, DONE, BEFORE, AFTER | {"selected": "true"}, U, "unsupported AArch64 selection or physical register boundary"),
     "ssa": (ADD, bank(ADD), BEFORE, AFTER | {"isSSA": "false"}, U, "target or SSA transition"),
-    # These functions have no profile for AArch64. They get the same answer without banks.
+    # The two sides have one equal load.
+    "load": (LOAD, bank(LOAD), BEFORE, AFTER, P, None),
+    "wrong_load": (LOAD, bank(DOUBLED), BEFORE, AFTER, R, None),
+    # A function with more than one block has no profile for AArch64. It gets the same answer without banks.
     "blocks": (BLOCKS, bank(BLOCKS), BEFORE, AFTER, U, CONTROL),
-    "load": (LOAD, bank(LOAD), BEFORE, AFTER, U, CONTROL),
     # A bank without a model, and a value that is too wide for the model of the bank.
     "flags": (ADD, change(bank(ADD), "%2:gpr", "%2:cc"), BEFORE, AFTER, U, BANK),
     "class": (ADD, change(bank(ADD), "%2:gpr", "%2:gpr32"), BEFORE, AFTER, U, BANK),

@@ -63,16 +63,17 @@ for name in RECALCULATED:
 # - A difference that is only the sign of a zero result with `nsz` gives no counterexample. LLVM can change this sign in one use of the result
 #   and keep the other uses (InstructionSimplify.cpp, simplifyFNegInst).
 # - 6f0b880b, 270ebaac and 214f8860 give G_FREM, G_FLDEXP and G_FMODF their exact meaning.
+# - 47eaae7d: llvm.amdgcn.div.fixup has no full meaning if its quotient can be a NaN, so here a change of it has no counterexample.
 ANSWERS = {
     **dict.fromkeys(("fuse", "fuse_bf16", "fuse_f64", "fuse_fast", "fuse_keeps_flag", "fuse_older_types", "intersection", "reciprocal", "reciprocal_f16",
                      "reciprocal_back", "five_thirds_f16", "five_thirds_f32", "five_thirds_f64", "divisor_subnormal", "reassociate", "reassociate_product",
                      "kept_reassociate"), LICENSED),
     **dict.fromkeys(("fuse_witness_kept", "gap_nsz_select", "approx_fsin_kept", "approx_flog2_kept", "approx_rcp_kept",
                      "approx_rsq_kept"), PROVED),
-    **dict.fromkeys(("approx_frem", "approx_fldexp", "approx_fmodf", "approx_div_fixup"), REFUTED),
+    **dict.fromkeys(("approx_frem", "approx_fldexp", "approx_fmodf"), REFUTED),
     **dict.fromkeys(("fuse_reassociate", "fuse_witness_only_add", "contract_2_24", "reassociate_inner", "reassociate_outer",
                      "reassociate_two_uses", "no_union", "no_union_reassociate", "reciprocal_nested", "fuse_witness_only_mul",
-                     "nsz_two_uses", "nsz_users_equal", "nsz_users_equal_minus"), None)}
+                     "nsz_two_uses", "nsz_users_equal", "nsz_users_equal_minus", "approx_div_fixup"), None)}
 ANSWERED = {n: (*c[:3], ANSWERS.get(n, c[3])) for n, c in CASES.items()}
 
 
@@ -240,8 +241,7 @@ class Production(Verdicts, unittest.TestCase):
         for a pure intrinsic of the target. G_FREM, G_FLDEXP and G_FMODF are exact, and their result is not their operand."""
         self.assertEqual(len(APPROXIMATE), 38)
         self.decided(PROVED, "approx_fsin_kept", "approx_flog2_kept", "approx_rcp_kept", "approx_rsq_kept")
-        # llvm.amdgcn.div.fixup is also exact.
-        self.decided(REFUTED, "approx_frem", "approx_fldexp", "approx_fmodf", "approx_div_fixup")
+        self.decided(REFUTED, "approx_frem", "approx_fldexp", "approx_fmodf")
         self.refused(*(n for n in APPROXIMATE if n not in ANSWERS))
 
 

@@ -43,8 +43,12 @@ EXPECTED = dict(
     kept_undefined=(*REFUTED, "returns", "undefined"), kept_diverges=(*REFUTED, "returns", "diverges"),
     # The local rule is wrong, but the source has UB on each input, so each target refines it.
     a09_any_result=PROVED,
+    # The two sides have equal code after the first mask, so each reading of the undefined value gives a proof.
+    open_choice=PROVED,
     # The local rule is wrong, and no verdict about the function follows from this.
-    open_slow=("UNKNOWN", None), open_choice=("UNSUPPORTED", None))
+    open_slow=("UNKNOWN", None))
+# A known limit (docs/reference.md, `--total`): the undefined value is a choice, and the option has no model of it.
+TOTAL_CHOICE = native_report.Limit("PROVED", "UNSUPPORTED", "totality requires a deterministic scalar program")
 MODES = dict(default=[], total=["--total"])
 # A proof and a refutation without a region of their own.
 CAPTURED = ("dead_proved", "a08_undefined")
@@ -201,6 +205,8 @@ class Refinement(unittest.TestCase):
                 if name in ("a09_source_ub", "a09_any_result"):
                     # The contract holds, but the source has UB on each input, so it does not return.
                     self.assertEqual((row["status"], row["function"]["ends"]["old"]), ("REFUTED", "undefined"))
+                elif name == "open_choice":
+                    native_report.at_limit(self, row, TOTAL_CHOICE)
                 else:
                     self.assertEqual(row["status"], status, row.get("reason"))
                 if row["function"]:
