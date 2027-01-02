@@ -1,6 +1,8 @@
 """Exercise two-compiler review and strict replay without analysis Python."""
+import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -15,6 +17,7 @@ MUTANT = Path("mutant-llc")
 SOURCE = Path("renamed.mir")
 TRANSLATION = Path("offset.ll")
 WRONG = Path("wrong-offset-llc")
+AGAIN = Path("again.mir")
 
 
 def run(*args, code=0, error=None):
@@ -24,6 +27,50 @@ def run(*args, code=0, error=None):
         return
     assert result.returncode == code, (args, result.returncode, result.stderr[-2000:])
     return json.loads(result.stdout)
+
+
+def write(path, value):
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    path.write_text(text + "\n")
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def hide_test(source, output):
+    """A copy of the evidence in which the first test has the name of an IR file. Its run becomes a skipped test, with the
+    reason that the tool gives for such a `RUN` line in an IR file. All counts and digests agree with this."""
+    shutil.copytree(source, output)
+    request = json.loads((output / "request.json").read_text())
+    report = json.loads((output / "report.json").read_text())
+    test = request["tests"][0]
+    (output / test["file"]).rename(output / "test-0.ll")
+    test |= dict(file="test-0.ll", path="renamed.ll")
+    request["skipped"].append(test | dict(run=request["inputs"].pop(0)["run"], reason="pass mismatch"))
+    request["unsupportedTests"] += 1
+    shutil.rmtree(output / "run-0")
+    (output / "run-1").rename(output / "run-0")
+    report["runs"] = [report["runs"][1] | dict(directory="run-0")]
+    report["digests"].pop(0)
+    report["counts"] = dict(REFUTED=1, UNSUPPORTED=1)
+    report["summary"] |= dict(attempted=1, refuted=1, unsupported=1)
+    report["review"] = request
+    write(output / "request.json", request)
+    write(output / "report.json", report)
+
+
+def exchange_names(source, output):
+    """A copy of the evidence in which the two tests have each other's name."""
+    shutil.copytree(source, output)
+    request = json.loads((output / "request.json").read_text())
+    report = json.loads((output / "report.json").read_text())
+    names = [test["path"] for test in request["tests"]]
+    for entries in (request["tests"], request["inputs"]):
+        for entry, name in zip(entries, reversed(names)):
+            entry["path"] = name
+    for run_row, entry in zip(report["runs"], request["inputs"]):
+        run_row["test"] = entry
+    report["review"] = request
+    write(output / "request.json", request)
+    write(output / "report.json", report)
 
 
 def compilers(head):
@@ -57,6 +104,9 @@ sed '/ = G_OR /s/G_OR/G_XOR/' review.out
                 counterexample(direction, [32] * 2, 1)
         else:
             assert row["basis"] == "two-function-theorems"
+    AGAIN.write_text(source.replace("renamed", "again"))
+    assert run("review", SOURCE, AGAIN, *compilers(MUTANT), "--output", "two", "--strict-ci", code=4)["counts"] == {"REFUTED": 2}
+    AGAIN.unlink()
     SOURCE.write_text("# RUN: llc -unsupported-option %s\n" + source)
     report = run("review", SOURCE, ROOT / "tests/gmir/legalize-i8.ll",
                  "--base-llc", LLC, "--head-llc", ".build/mir/mir-llc", "--output", "mixed")
@@ -127,6 +177,13 @@ def replay():
     path = Path("head-only/run-0/right.mir")
     path.write_text(path.read_text().replace("G_CONSTANT i32 13", "G_CONSTANT i32 14"))
     run(*args, error=b"mismatched right.mir")
+    # The kind of a saved test comes from its content, so another name does not hide its run.
+    hide_test(Path("two"), Path("hidden"))
+    run("replay", "--strict", "--evidence", "hidden", *compilers(MUTANT), error=b"review test digest mismatch")
+    # A name alone is only a label. The digest in the same entry identifies the file.
+    exchange_names(Path("two"), Path("exchanged"))
+    output = run("replay", "--strict", "--evidence", "exchanged", *compilers(MUTANT))
+    assert output["status"] == "ACCEPTED" and output["counts"] == {"REFUTED": 2}, output
     args = ["replay", "--strict", "--evidence", "equiv"]
     run(*args, error=b"supply both trusted compilers")
     run(*args, *compilers(MUTANT), error=b"review compiler digest mismatch")

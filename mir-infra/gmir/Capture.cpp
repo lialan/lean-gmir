@@ -1,5 +1,6 @@
 #include "Diagnostic.h"
 #include "Driver.h"
+#include "InputKind.h"
 #include "LLVMPin.h"
 #include "TextMIR.h"
 #include "Workers.h"
@@ -228,6 +229,11 @@ O parseRunText(StringRef Mode, StringRef Text) {
         (Args[1] == "llc" ||
          (Args[1] == "--crash" && Args.size() >= 3 && Args[2] == "llc"));
     return O{{"tokens", A(Args)}, {"negative", Negative}};
+  }
+  if (Mode == "kind") {
+    static constexpr const char *Names[] = {"mir", "ir", "empty", "neither"};
+    auto Kind = readInputKind(Text);
+    return O{{"kind", Names[Kind.Value]}, {"readAsMIR", Kind.ReadAsMIR}};
   }
   if (Mode != "all" && Mode != "ir" && Mode != "replay" &&
       Mode != "expectation")
@@ -601,7 +607,7 @@ std::string preparePassRun(Options &Job, bool MIR, StringRef Data) {
 
 V request(const Options &o) {
   bool diff = o.command != "pass";
-  bool file = diff || o.source.extension() == ".mir";
+  bool file = diff || readInputKind(readFile(o.source.native())).ReadAsMIR;
   auto Command = diff && o.command != "expectation" ? "llc %s" : o.run;
   std::string pass = diff ? "@import" : o.pass;
   if (file && pass.empty()) {
@@ -609,8 +615,7 @@ V request(const Options &o) {
     require(Error.empty(), Error);
   }
   require(diff || word(pass), "--pass required");
-  require(!o.FileDiff || diff || o.source.extension() == ".ll",
-          "--file-diff requires LLVM IR (.ll)");
+  require(!o.FileDiff || diff || !file, "--file-diff requires LLVM IR");
   O Request{{"format", "CaptureRequest/v1"},
             {"mode", o.command},
             {"file", file},
@@ -779,6 +784,13 @@ Run capture(const Options &o, const O &req, O &Failure) {
                        (Expectation || str(req, "run") == "llc %s"))
                     : mode == "pass" && word(pass)),
           "invalid request");
+  // The evidence states the kind and has the input under the name for it. Take
+  // the kind from the content again, as the first run did.
+  if (mode == "pass" && o.replay) {
+    auto Text = readFile((o.out / (File ? "input.mir" : "input.ll")).native());
+    require(readInputKind(Text).ReadAsMIR == File,
+            "the saved input file is not of the kind that the evidence states");
+  }
   const auto &Input = o.Offline;
   require((mode == "offline") == !Input.Build.empty(), "mixed capture modes");
   bool CheckLog = !Input.Log.empty();

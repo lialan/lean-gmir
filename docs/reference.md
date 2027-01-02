@@ -860,6 +860,9 @@ so `; RUN:`, `;; RUN:`, `# RUN:` and `// RUN:` are equal. A `\` at its end joins
 so it also compares a test that lit does not run on your host. It does not expand a substitution that the test defines: a
 command `llc ... %{name}` stops `gmir pass` with exit code 2.
 
+The content of an input file decides if the tool reads it as MIR or as LLVM IR. The name of the file, for example `.mir` or
+`.ll`, has no effect on this, in the first run and in a replay.
+
 Each GlobalISel `RUN` line selects one configuration. Without `RUN` lines,
 a `.ll` file supplies its target triple in the IR. Use `--run "llc ..."`
 to give one command. A `.mir` input names its

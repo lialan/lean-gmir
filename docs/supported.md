@@ -523,6 +523,8 @@ directory can thus change the question, and can remove an answer. Replay accepts
 - An input file is removed with all its results. The evidence is then the same as the one of a command without this file.
 - A saved input file is replaced by another file, and the evidence is made again with the tool from this file. Only the SHA-256
   digest in `inputs` of `question.runs` shows it.
+- The names of two input files are exchanged. A name is only a label. The SHA-256 digest beside it identifies the file, and
+  the content decides if the file is MIR or LLVM IR.
 
 Replay does not accept these changes:
 

@@ -2755,6 +2755,35 @@ $w0 = COPY %in0(i32)"""
         self.assertIn("error", parse("amdgcn", *flags, "-load=plugin"))
         self.assertIn("error", parse("amdgcn", "-passes=" + flags[1] + " verify-each"))
 
+    def test_input_kind(self):
+        # The kind comes from the content. A replay has no other source, because the evidence states the name of a file.
+        body = "body: |\n  bb.0:\n"
+        define = "define void @f() {\n  ret void\n}\n"
+        for text, kind, mir in (
+                ("# RUN: llc %s\n---\nname: f\n" + body + "...\n", "mir", True),
+                ("name: f\n" + body, "mir", True),
+                ("\ufeffname: f\n" + body, "mir", True),
+                # LLVM reads a YAML stream, so the key `name` has many forms and can be at each position.
+                ("tracksRegLiveness: true\nname: f\n" + body, "mir", True),
+                ('"name": f\n' + body, "mir", True),
+                ("name : f\n" + body, "mir", True),
+                ('{name: f, body: "bb.0:\\n"}\n', "mir", True),
+                ("%YAML 1.2\n---\nname: f\n" + body, "mir", True),
+                # LLVM skips an empty document.
+                ("---\n...\n---\nname: f\n" + body, "mir", True),
+                ("--- |\n  " + define.replace("\n", "\n  ") + "\n...\n", "mir", True),
+                ("; RUN: llc %s\n" + define, "ir", False),
+                # A label in a function is not a key.
+                ("; name: f\n" + define.replace("  ret", "name:\n  ret"), "ir", False),
+                ('target triple = "aarch64"\n', "ir", False),
+                ("@name = global i32 0\n", "ir", False),
+                ("", "empty", True), ("# RUN: llc %s\n", "empty", True), ("; RUN: llc %s\n", "empty", False),
+                # LLVM needs a name, so it accepts neither text.
+                ("tracksRegLiveness: true\n" + body, "neither", True), ("some text\n", "neither", True)):
+            with self.subTest(text=text):
+                result = subprocess.check_output([BIN / "gmir-native", "run-text", "kind"], input=text.encode(), timeout=10)
+                self.assertEqual(json.loads(result), dict(kind=kind, readAsMIR=mir))
+
     def test_pass_run_discovery(self):
         path = self.root / "runs.mir"
         source = Path(__file__).with_name("expectation.mir").read_text()

@@ -6,6 +6,7 @@
 
 #include "Diagnostic.h"
 #include "Driver.h"
+#include "InputKind.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
@@ -212,7 +213,7 @@ static fs::path compiler(const Options &Opt, const fs::path &Repo, StringRef ID,
 
 static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
                                  const O &Pins, StringRef Tree, O Test,
-                                 StringRef Data, TrustedTools &Tools,
+                                 StringRef Data, bool MIR, TrustedTools &Tools,
                                  O &Compilers, A &Inputs, A &Skipped,
                                  std::vector<Options> &Jobs) {
   auto Run = str(Test, "run");
@@ -222,7 +223,6 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
     return 1u;
   };
   bool Review = !Opt.BaseLLC.empty();
-  bool MIR = StringRef(str(Test, "path")).ends_with(".mir");
   // Model only a single literal global substitution on stdin. Never run
   // the preprocessor, interpret regular expressions or evaluate shell text.
   std::string Expanded;
@@ -531,7 +531,8 @@ V prepareComparison(const Options &Opt, const O *Saved,
                     (!Saved || Saved->getBoolean("compareMIR").value_or(false));
   A Inputs, Skipped, Tests;
   unsigned Missing = 0;
-  auto AddTest = [&](O Test, StringRef Data, bool MIR) {
+  auto AddTest = [&](O Test, StringRef Data) {
+    bool MIR = readInputKind(Data).ReadAsMIR;
     unsigned RunCount = 1;
     auto Runs = Pass && !Base.run.empty()
                     ? Strings{Base.run}
@@ -569,8 +570,9 @@ V prepareComparison(const Options &Opt, const O *Saved,
         continue;
       }
       if (Review || !MIR || CompareMIR || !Opt.PRTools.empty()) {
-        Missing += compareCompilers(Base, Source.Repo, Pins, Tree, Test, Data,
-                                    Tools, Compilers, Inputs, Skipped, Jobs);
+        Missing +=
+            compareCompilers(Base, Source.Repo, Pins, Tree, Test, Data, MIR,
+                             Tools, Compilers, Inputs, Skipped, Jobs);
         // The compiler comparison supplements the FileCheck obligation.
         if (Review || !MIR)
           continue;
@@ -601,20 +603,25 @@ V prepareComparison(const Options &Opt, const O *Saved,
     for (unsigned I = 0; I < Count; ++I) {
       auto Name =
           Saved ? str(obj(array(*Saved, "tests")[I]), "path") : Opt.sources[I];
-      bool MIR = StringRef(Name).ends_with(".mir");
-      require(MIR || StringRef(Name).ends_with(".ll"),
-              "expected a .ll or .mir test");
-      auto File = "test-" + std::to_string(I) + (MIR ? ".mir" : ".ll");
-      auto Input = Opt.out / File;
-      auto Data = readFile(Saved ? Input.native() : Name);
+      // The stored name follows the content, so a replay knows it only after
+      // it reads the file that the evidence names.
+      auto Stem = "test-" + std::to_string(I);
+      std::string File;
+      if (Saved) {
+        File = str(obj(array(*Saved, "tests")[I]), "file");
+        require(File == Stem + ".mir" || File == Stem + ".ll",
+                "invalid review test name");
+      }
+      auto Data = readFile(Saved ? (Opt.out / File).native() : Name);
+      File = Stem + (readInputKind(Data).ReadAsMIR ? ".mir" : ".ll");
       O Test{{"path", Name}, {"file", File}, {"sha256", sha(Data)}};
       if (Saved)
         require(Test == obj(array(*Saved, "tests")[I]),
                 "review test digest mismatch");
       else
-        save(Input, Data);
+        save(Opt.out / File, Data);
       Tests.push_back(O(Test));
-      AddTest(std::move(Test), Data, MIR);
+      AddTest(std::move(Test), Data);
     }
   } else {
     // Like local file inputs, pass reads the submitted test verbatim. The
@@ -623,9 +630,8 @@ V prepareComparison(const Options &Opt, const O *Saved,
     auto TestBase = str(Pins, Pass ? "mergeBase" : "main");
     for (const auto &Entry : array(Pins, "paths")) {
       auto Path = Entry.getAsString().value_or("");
-      bool MIR = Path.ends_with(".mir");
       if (!Path.starts_with("llvm/test/CodeGen/") ||
-          (!MIR && !Path.ends_with(".ll"))) {
+          (!Path.ends_with(".mir") && !Path.ends_with(".ll"))) {
         Skipped.push_back(
             O{{"path", Path.str()}, {"reason", "outside CodeGen tests"}});
         continue;
@@ -655,7 +661,7 @@ V prepareComparison(const Options &Opt, const O *Saved,
       O Test{{"path", Path.str()},
              {"sha256", sha(Data)},
              {"hunks", std::move(Hunks)}};
-      AddTest(std::move(Test), Data, MIR);
+      AddTest(std::move(Test), Data);
     }
   }
   O Result{{"format", Review ? "NativeReviewRequest/v1" : "NativePRRequest/v1"},
