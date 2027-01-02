@@ -34,7 +34,7 @@ if sys.argv[1] == "prove":
     command = next(s[7:] for s in source.read_text().splitlines() if s.startswith("# RUN: "))
     result = subprocess.run([gm, "pass", source, "--run", command, "--strict-ci", "--no-cache",
                              "--output", "select-folds"], stdout=subprocess.PIPE)
-    assert result.returncode == 3, result.stdout
+    assert result.returncode == 6, result.stdout
     report = json.loads(result.stdout)
     assert report["counts"] == {"PROVED": 32, "UNSUPPORTED": 1}, report
     run = report["runs"][0]

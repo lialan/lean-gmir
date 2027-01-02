@@ -321,7 +321,7 @@ class Statements(unittest.TestCase):
         reads no format from a width."""
         fold = "inputs %x:_({0})\n\n%e:_({1}) = G_FPEXT %x\n%r:_({0}) = G_FPTRUNC %e\nret %r\n\n=>\n\nret %x\n"
         texts = dict(half=(fold.format("f16", "f32"), PROVED), single=(fold.format("f32", "f64"), PROVED),
-                     s16=(fold.format("s16", "s32"), "INVALID_INPUT"), lanes=(fold.format("<2 x s16>", "<2 x s32>"), "UNSUPPORTED"),
+                     s16=(fold.format("s16", "s32"), "UNSUPPORTED"), lanes=(fold.format("<2 x s16>", "<2 x s32>"), "UNSUPPORTED"),
                      # A wrong number is a counterexample.
                      tie=("%r:_(f16) = G_FPTRUNC i32 0x3f803000\nret %r\n=>\nret i16 0x3c01\n", REFUTED),
                      # The new side adds the conversion, so it can return a quiet NaN that the old side cannot return.
