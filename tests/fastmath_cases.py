@@ -867,22 +867,34 @@ def extreme_pairs():
     def fixed(key, x, y, flags="nsz ", ty="f32"):
         return run("", number("a", x, ty), number("b", y, ty), op("r", key, "a", "b", flags=flags, ty=ty), ty=ty)
 
-    for key, ordered in (("G_FMINIMUM", minus), ("G_FMAXIMUM", 0), ("G_FMINIMUMNUM", minus), ("G_FMAXIMUMNUM", 0)):
+    for key, ordered in (("G_FMINIMUM", minus), ("G_FMAXIMUM", 0), ("G_FMINIMUMNUM", minus), ("G_FMAXIMUMNUM", 0),
+                         ("G_FMINNUM", minus), ("G_FMAXNUM", 0)):
         name = key[2:].lower()
         free = run("ab", op("r", key, "a", "b", flags="nsz "))
         plain = run("ab", op("r", key, "a", "b"))
         pair(name + "_drop", free, plain, PROVED)
-        pair(name + "_add", plain, free, REFUTED)
+        # Unflagged minnum and maxnum already allow either zero on some targets
+        # (FPEnv.zeros). Adding nsz is wrong only on the ordered reading.
+        wrong_order = None if key in ("G_FMINNUM", "G_FMAXNUM") else REFUTED
+        pair(name + "_add", plain, free, wrong_order)
         for suffix, x, y in (("_pn", 0, minus), ("_np", minus, 0)):
             flagged = fixed(key, x, y)
             pair(name + suffix + "_ordered", flagged, bits("", ordered), PROVED)
             pair(name + suffix + "_other", flagged, bits("", ordered ^ minus), PROVED)
-            pair(name + suffix + "_plain", fixed(key, x, y, ""), bits("", ordered ^ minus), REFUTED)
+            pair(name + suffix + "_plain", fixed(key, x, y, ""), bits("", ordered ^ minus), wrong_order)
         for suffix, x in (("_pp", 0), ("_nn", minus)):
             pair(name + suffix, fixed(key, x, x), bits("", x), PROVED)
             pair(name + suffix + "_wrong", fixed(key, x, x), bits("", x ^ minus), REFUTED)
 
-    for key in ("G_FMINNUM", "G_FMAXNUM", "G_FMINNUM_IEEE", "G_FMAXNUM_IEEE"):
+    for key in ("G_FMINNUM", "G_FMAXNUM"):
+        name = key[2:].lower()
+        # Keep all the choices of the unflagged operation, including signaling NaNs.
+        for suffix, x in (("_zeros", minus), ("_snan", 0x7f800001)):
+            pair(name + suffix, fixed(key, x, 0), fixed(key, x, 0, ""), PROVED)
+        pair(name + "_qnan", fixed(key, QNAN, minus), bits("", minus), PROVED)
+        pair(name + "_qnan_wrong", fixed(key, QNAN, minus), bits("", 0), REFUTED)
+
+    for key in ("G_FMINNUM_IEEE", "G_FMAXNUM_IEEE"):
         flagged = fixed(key, minus, 0)
         pair(key[2:].lower() + "_gap", flagged, fixed(key, minus, 0, ""), "fp-flags: nsz on " + key)
 
@@ -916,4 +928,11 @@ def extreme_pairs():
     pair("split", users, words(0, 0), REFUTED)
     independent = [*fixed("G_FMAXIMUM", 0, minus)[:-1], op("s", "G_FMAXIMUM", "a", "b", flags="nsz "), *give("f32", "r", "s")]
     pair("independent", independent, words(0, minus), PROVED)
+
+    lanes = [number("p", 0), number("n", minus),
+             "%a:_(<2 x f32>) = G_BUILD_VECTOR %p(f32), %p(f32)",
+             "%b:_(<2 x f32>) = G_BUILD_VECTOR %n(f32), %n(f32)",
+             "%r:_(<2 x f32>) = nsz G_FMINIMUM %a, %b", "$vgpr0_vgpr1 = COPY %r(<2 x f32>)"]
+    mixed = [*lanes[:2], "%r:_(<2 x f32>) = G_BUILD_VECTOR %p(f32), %n(f32)", lanes[-1]]
+    pair("independent_lanes", lanes, mixed, PROVED)
     return cases

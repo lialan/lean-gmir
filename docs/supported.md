@@ -305,7 +305,8 @@ that the result is not a NaN. This table has each opcode and the flags that a mo
 | `G_ZEXT` | `nneg` |
 | `G_UITOFP` | `nneg`, `nnan`, `ninf` |
 | `G_ICMP` | `samesign` |
-| `G_FCOPYSIGN`, `G_AMDGPU_FMED3`, and the minimum and maximum of two floating-point values | `nnan` |
+| `G_FCOPYSIGN`, `G_AMDGPU_FMED3`, `G_FMINNUM_IEEE`, `G_FMAXNUM_IEEE` | `nnan` |
+| `G_FMINIMUM`, `G_FMAXIMUM`, `G_FMINIMUMNUM`, `G_FMAXIMUMNUM`, `G_FMINNUM`, `G_FMAXNUM` | `nnan`, also `ninf` with `nsz` |
 | `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV`, `G_FREM`, `G_FMA`, `G_FSQRT`, `G_FABS`, `G_FNEG`, `G_FPEXT`, `G_FPTRUNC`, `G_FCANONICALIZE`, `G_SITOFP`, `G_FMODF`, the operations that round to an integer, `G_VECREDUCE_SEQ_FADD`, `G_VECREDUCE_SEQ_FMUL`, `G_FCMP`, `G_SELECT`, `G_PHI`, `G_INTRINSIC` | `nnan`, `ninf` |
 | An operation in the [preservation tier](#operations-without-a-bit-exact-meaning) | Each flag. The two sides must have the same flags. |
 | Each other opcode | None |
@@ -1896,7 +1897,7 @@ instruction. The new side must give only results that the old side permits.
 | Flag | Model |
 | --- | --- |
 | `nnan`, `ninf` | Exact. The result is poison if an operand or the result is a NaN or an infinity. |
-| `nsz` | Exact. If an operand is a zero, its sign is not specified. The sign of a zero result cannot make a counterexample (see below). |
+| `nsz` | A zero operand may have either sign. Minimum and maximum have a separate rule for two zeros (see below). |
 | `contract` | A `G_FMUL` and a `G_FADD` or `G_FSUB` that uses its result can also be one `G_FMA`. Both instructions need the flag. |
 | `arcp` | `G_FDIV x, y` can also be `x * (1 / y)`, and the opposite. All instructions of the expression need the flag. LLVM also permits `x / (y / z)` as `x * (z / y)`, and the opposite. The tool has no model of this rewrite, and the verdict is `UNKNOWN`. |
 | `reassoc` | A chain of `G_FADD` and `G_FSUB`, or a chain of `G_FMUL`, can have each other grouping and each other order of the same operands. All instructions of the chain need the flag. A change that subtracts a sum also needs `nsz` (see below). LLVM permits more rewrites. For these the verdict is `UNKNOWN`. |
@@ -1963,7 +1964,12 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   infinite or a NaN when the old parts are finite. Without `nnan` and `ninf` on the new side, the change can be `LICENSED`.
 - **The opposite of a contraction is not a contraction.** A change from `G_FMA` to `G_FMUL` and
   `G_FADD` is never `LICENSED`. It is `REFUTED` if the `G_FMA` has no rewrite flag, and `UNKNOWN` if it has one (see below).
-- **`nsz` and the sign of a zero result.** The text of LangRef is about the sign of a zero operand, and a proof uses only this. But LLVM
+- **Minimum and maximum with `nsz`.** For `G_FMINIMUM`, `G_FMAXIMUM`, `G_FMINIMUMNUM`, `G_FMAXIMUMNUM`, `G_FMINNUM` and
+  `G_FMAXNUM`, only a pair of opposite zeros gains a choice. Each lane can return either operand, and all uses of that
+  lane see the same result. Two zeros of the same sign keep their sign. A single zero and NaNs follow the ordinary
+  rule of the operation. The model keeps both readings of unflagged `G_FMINNUM` and `G_FMAXNUM` for opposite zeros
+  (see [FPExtreme.lean](../GMIR/FPExtreme.lean)). The two `_IEEE` opcodes do not support `nsz`.
+- **`nsz` and the sign of a zero result on other operations.** LangRef permits a change of a zero operand's sign. LLVM
   also changes the sign of a zero result: it makes `G_FSUB z, x` from `G_FNEG` of `nsz G_FSUB x, z`. For `x = z` the
   first form is `+0` and the second one is `-0`. LLVM can also change one use and keep the other uses: it replaces `G_FNEG` of
   `nsz G_FSUB 0, x` by `x`, and the subtraction keeps its other uses. So this sign cannot make a counterexample. These values have a

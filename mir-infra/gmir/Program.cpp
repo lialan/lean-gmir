@@ -828,7 +828,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                   Op == "G_FCANONICALIZE" || Op == "G_FSQRT" ||
                   !fpRounding(Op).empty() || isIntToFP(Op.split('!').first) ||
                   isFPToInt(Op) || !fpArithmetic(Op).empty() ||
-                  !fpExtreme(Op).empty()) &&
+                  !fpExtreme(Op.split('!').first).empty()) &&
                  (BFloatRegisters.count(Reg) ||
                   BFloatRegisters.count(num(obj(ops[1]), "vreg"))))
         Inst.push_back("bf16");

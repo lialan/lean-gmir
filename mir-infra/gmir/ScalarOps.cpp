@@ -226,9 +226,18 @@ static unsigned modeledFlags(StringRef Op) {
       .Default(0);
 }
 
+static bool isNSZExtreme(StringRef Op, unsigned Flags) {
+  return (Flags & MachineInstr::FmNsz) && !fpExtreme(Op).empty() &&
+         !Op.ends_with("_IEEE");
+}
+
 std::string unmodeledFlags(const O &MI) {
   auto Op = str(MI, "mnemonic");
-  unsigned Flags = num(MI, "flags") & poisonFlags();
+  unsigned Flags = num(MI, "flags");
+  // The nsz expansion also checks the operands and result for infinity.
+  if (isNSZExtreme(Op, Flags))
+    Flags &= ~MachineInstr::FmNoInfs;
+  Flags &= poisonFlags();
   if (Flags)
     Flags &= ~modeledFlags(Op);
   std::string Names;
@@ -377,9 +386,9 @@ std::string fpProgramOp(const O &MI) {
     if (Flags & MachineInstr::FmNsz)
       return {};
   } else if (fpArithmetic(Op).empty() && fpRounding(Op).empty() &&
-             Op != "G_FABS" && Op != "G_FNEG" && Op != "G_FMA" &&
-             Op != "G_FSQRT" && Op != "G_FPEXT" && Op != "G_FPTRUNC" &&
-             Op != "G_FCANONICALIZE") {
+             !isNSZExtreme(Op, Flags) && Op != "G_FABS" && Op != "G_FNEG" &&
+             Op != "G_FMA" && Op != "G_FSQRT" && Op != "G_FPEXT" &&
+             Op != "G_FPTRUNC" && Op != "G_FCANONICALIZE") {
     return scalarOp(MI);
   }
   if (Flags & MachineInstr::FmNoNans)

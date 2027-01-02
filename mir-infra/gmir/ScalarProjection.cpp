@@ -2304,7 +2304,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
         if (GuardedFP && Sign && BFloatRegisters.count(d) && !Flip) {
           if (!BFloatRegisters.count(Reg))
             return fail("requires matching bfloat operands");
-        } else if ((Flip || (GuardedFP && !FPCompare)) &&
+        } else if (((Flip && !Extreme) || (GuardedFP && !FPCompare)) &&
                    !(Select && Index == 1)) {
           // Both value promises and zero-sign choices use the IEEE
           // format selected by width. Raw s16 is ambiguous with bfloat.

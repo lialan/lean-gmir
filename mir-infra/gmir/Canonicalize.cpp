@@ -346,7 +346,7 @@ static std::map<unsigned, StringRef> literals(const A &Code) {
   for (const auto &Step : Code) {
     const auto &MI = arr(Step);
     unsigned Dst = integer(MI[2]);
-    if (MI[3] == "G_IMPLICIT_DEF") {
+    if (arr(MI[4]).empty()) {
       Values.erase(Dst);
       continue;
     }
@@ -442,7 +442,7 @@ A freeResultSigns(const O &Binding) {
     for (const auto &Step : array(Program, "insts")) {
       const auto &MI = arr(Step);
       auto [Op, Flags] = MI[3].getAsString()->split('!');
-      if (!Flags.ends_with("nsz"))
+      if (!Flags.ends_with("nsz") || !fpExtreme(Op).empty())
         continue;
       // A G_PHI with flags is a G_SELECT of two equal values (splitPhis).
       const auto &Args = arr(MI[4]);
@@ -487,7 +487,7 @@ bool isFloatWidth(const V &Width) {
 
 bool hasFreeSign(const A &MI, const std::set<unsigned> &Signs) {
   auto [Op, Flags] = MI[3].getAsString()->split('!');
-  if (Flags.ends_with("nsz"))
+  if (Flags.ends_with("nsz") && fpExtreme(Op).empty())
     return true;
   return !isIntegerResult(Op) && llvm::any_of(arr(MI[4]), [&](const V &Arg) {
     return arr(Arg)[0] == "read" && Signs.count(integer(arr(Arg)[2]));
@@ -528,8 +528,9 @@ static O splitSigns(const O &P, std::set<unsigned> Signs) {
     unsigned Dst = integer(MI[2]);
     bool Free = hasFreeSign(MI, Signs);
     auto [Op, Flags] = MI[3].getAsString()->split('!');
-    // An instruction with nsz has a flip for each operand (expandSites).
-    if (!Flags.ends_with("nsz") && !hidesZeroSign(Op))
+    // Extrema with nsz still observe a single zero's sign.
+    if ((!Flags.ends_with("nsz") || !fpExtreme(Op).empty()) &&
+        !hidesZeroSign(Op))
       for (auto &Operand : *MI[4].getAsArray()) {
         auto &Read = *Operand.getAsArray();
         if (Read[0] != "read" || !Signs.count(integer(Read[2])) ||
@@ -556,6 +557,36 @@ static O splitSigns(const O &P, std::set<unsigned> Signs) {
   return Result;
 }
 
+// LangRef permits either ordering only when both operands are zeros. Keep
+// the ordinary operation for NaNs and single zeros. Choose once per lane,
+// before any user reads the result (RegionFastMathTest.extremeChoice).
+static void expandExtreme(A &Code, const A &MI, StringRef Op, const V &Result,
+                          unsigned &Next) {
+  const auto &Args = arr(MI[4]);
+  auto Emit = [&](const V &Width, StringRef Name, A Operands) {
+    unsigned Dst = Next++;
+    Code.push_back(A{MI[0], Width, Dst, Name.str(), std::move(Operands)});
+    return V(A{"read", Width, Dst});
+  };
+  A Ordered = MI;
+  Ordered[3] = Op.str();
+  Ordered[2] = Next;
+  V Normal(A{"read", MI[1], Next++});
+  Code.push_back(std::move(Ordered));
+  // The zero classes have the same bit patterns in half and bfloat.
+  auto X = Emit(1, "G_IS_FPCLASS:96", A{Args[0]});
+  auto Y = Emit(1, "G_IS_FPCLASS:96", A{Args[1]});
+  auto Both = Emit(1, "G_AND", A{X, Y});
+  auto PreferX =
+      Emit(1, Op.starts_with("G_FMAX") ? "G_IS_FPCLASS:32" : "G_IS_FPCLASS:64",
+           A{Args[0]});
+  auto Other = Emit(MI[1], "G_SELECT", A{PreferX, Args[0], Args[1]});
+  auto Alternate = Emit(MI[1], "G_SELECT", A{Both, Other, Normal});
+  auto Pick = Emit(1, "zeroPick", A{});
+  Code.push_back(
+      A{MI[0], MI[1], Result, "G_SELECT", A{Pick, Alternate, Normal}});
+}
+
 // Expand value promises before matching choice indices. A non-NaN pair
 // can still produce a NaN (for instance, infinity times zero). Check the
 // actual result of the site as well as its operands, separately per lane.
@@ -574,10 +605,10 @@ A expandSites(const O &P, const O *Env, bool Single,
   if (FreeSigns)
     return expandSites(splitSigns(P, *FreeSigns), Env, Single);
   A Code;
-  // Temporaries are above the 128 program slots and below the entry registers.
+  // Temporaries are above the 512 program slots and below the entry registers.
   // An added instruction has other ones, so that the numbers of the original
   // instructions do not depend on it.
-  unsigned Original = 128, Added = FirstAdded;
+  unsigned Original = 512, Added = FirstAdded;
   for (const auto &Step : array(P, "insts")) {
     const auto &MI = arr(Step);
     unsigned &Next = isAdded(integer(MI[2])) ? Added : Original;
@@ -587,18 +618,21 @@ A expandSites(const O &P, const O *Env, bool Single,
     V Result = MI[2];
     if (Flip) {
       Flags.consume_back("!");
-      // Even repeated uses of one register may choose different zero signs.
-      // Each execution still produces one shared result for all its users.
-      A Args = arr(MI[4]);
-      for (auto &Operand : llvm::drop_begin(Args, Op == "G_SELECT")) {
-        auto &Read = *Operand.getAsArray();
-        Code.push_back(A{MI[0], Read[1], Next, "flip", A{Operand}});
-        Read[2] = Next++;
-      }
-      A Site{MI[0], MI[1], MI[2], Op.str(), std::move(Args)};
       if (Single && !Flags.empty())
-        Site[2] = Result = Next++;
-      Code.push_back(std::move(Site));
+        Result = Next++;
+      if (!fpExtreme(Op).empty()) {
+        expandExtreme(Code, MI, Op, Result, Next);
+      } else {
+        // Even repeated uses of one register may choose different zero signs.
+        // Each execution still produces one shared result for all its users.
+        A Args = arr(MI[4]);
+        for (auto &Operand : llvm::drop_begin(Args, Op == "G_SELECT")) {
+          auto &Read = *Operand.getAsArray();
+          Code.push_back(A{MI[0], Read[1], Next, "flip", A{Operand}});
+          Read[2] = Next++;
+        }
+        Code.push_back(A{MI[0], MI[1], Result, Op.str(), std::move(Args)});
+      }
       if (Flags.empty())
         continue;
     }
@@ -689,7 +723,7 @@ std::map<unsigned, unsigned> emitSites(raw_ostream &OS, StringRef Name,
       Sites[Dst] = I;
       continue;
     }
-    if (MI[3] == "pick") {
+    if (MI[3] == "pick" || MI[3] == "zeroPick") {
       OS << ".base (.pick " << Width << " " << Dst << ")";
       continue;
     }
@@ -972,12 +1006,13 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   // A binary consumer may hide the correspondence from the output map.
   // Multiple old sites can use the same target choice after CSE.
   std::set<StringRef> Choices{
-      "flip",     "G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_IMPLICIT_DEF",
-      "G_FREEZE", "readFP",  "G_FMA",     "G_FADD",   "G_FSUB",
-      "G_FMUL",   "G_FDIV",  "G_FREM",    "G_FSQRT", DivFmas};
+      "zeroPick", "flip",           "G_FPEXT",  "G_FPTRUNC",
+      "G_ANYEXT", "G_IMPLICIT_DEF", "G_FREEZE", "readFP",
+      "G_FMA",    "G_FADD",         "G_FSUB",   "G_FMUL",
+      "G_FDIV",   "G_FREM",         "G_FSQRT",  DivFmas};
   for (const auto &Step : Source) {
     auto Op = *arr(Step)[3].getAsString();
-    if (!fpRounding(Op).empty() || isFPSelection(Op))
+    if (!fpRounding(Op).empty() || isFPSelection(Op) || !fpExtreme(Op).empty())
       Choices.insert(Op);
   }
   for (StringRef Op : Choices) {
@@ -1092,6 +1127,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   std::map<unsigned, unsigned> Flips;
   for (auto [I, Step] : llvm::enumerate(Source)) {
     const auto &MI = arr(Step);
+    if (MI[3] == "zeroPick" && Coins[I] == "0")
+      Signs.push_back(I);
     if (MI[3] != "flip")
       continue;
     SignFormats.insert(formatName(MI, integer(MI[1])));
@@ -1517,6 +1554,12 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       done
 )";
   }
+  // Fold the ordinary result even under a sign operation on a later use.
+  if (Widths.empty() && HasExtreme && !Signs.empty())
+    OS << R"(    | erw [chosen_wide_site (n:=0) (by decide +kernel)]
+      apply refines_iff.mpr
+      decide +kernel
+)";
   // Split the shared condition on both sides, including poison. Only
   // discharge closed arms when the selected payload is environment independent.
   if (Select && (Arithmetic || HasExtreme))

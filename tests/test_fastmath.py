@@ -68,7 +68,7 @@ ANSWERS = {
     **dict.fromkeys(("fuse", "fuse_bf16", "fuse_f64", "fuse_fast", "fuse_keeps_flag", "fuse_older_types", "intersection", "reciprocal", "reciprocal_f16",
                      "reciprocal_back", "five_thirds_f16", "five_thirds_f32", "five_thirds_f64", "divisor_subnormal", "reassociate", "reassociate_product",
                      "kept_reassociate"), LICENSED),
-    **dict.fromkeys(("fuse_witness_kept", "gap_nsz_select", "approx_fsin_kept", "approx_flog2_kept", "approx_rcp_kept",
+    **dict.fromkeys(("fuse_witness_kept", "gap_nsz_select", "gap_nsz_minnum", "approx_fsin_kept", "approx_flog2_kept", "approx_rcp_kept",
                      "approx_rsq_kept"), PROVED),
     **dict.fromkeys(("approx_frem", "approx_fldexp", "approx_fmodf"), REFUTED),
     **dict.fromkeys(("fuse_reassociate", "fuse_witness_only_add", "contract_2_24", "reassociate_inner", "reassociate_outer",
@@ -234,7 +234,7 @@ class Production(Verdicts, unittest.TestCase):
         self.item("29C14", 1, 1, 2)
 
     def test_29c15(self):
-        self.item("29C15", 21, 1, 59, licensed=2)
+        self.item("29C15", 22, 1, 58, licensed=2)
 
     def test_section_e(self):
         """No approximate operation has a value, also with `afn`. The same operation on both sides gives one value, also
@@ -253,7 +253,10 @@ class ExtremeNSZ(Verdicts, unittest.TestCase):
         self.assertEqual(set(self.rows), set(self.cases))
         for want in (PROVED, REFUTED):
             self.decided(want, *(n for n, c in self.cases.items() if c[3] == want))
-        self.refused(*(n for n in self.cases if n.endswith("_gap")))
+        self.refused(*(n for n, c in self.cases.items() if c[3] not in native_report.DECIDED))
+        for name, case in self.cases.items():
+            if case[3] is None:
+                self.assertEqual(self.rows[name]["status"], "UNKNOWN", name)
 
     def test_pinned_mir(self):
         """Check the model pin as well as the Phase 2.9 capture compiler used by run_legal."""
