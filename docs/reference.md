@@ -853,6 +853,13 @@ gmir pass tests/gmir/legalize-i8.ll --pass legalizer --strict-ci --output result
 gmir replay --strict --evidence result
 ```
 
+The tool finds the same `RUN` lines as lit: the text after the first `RUN:` in a line is a command, with any text before it,
+so `; RUN:`, `;; RUN:`, `# RUN:` and `// RUN:` are equal. A `\` at its end joins the next `RUN` line to it, and a line with
+`END.` at its end stops the search. The tool skips a command that does not start with `llc`; only
+[the replay](#the-output-of-a-replay) shows the number of these lines. It does not read `REQUIRES`, `UNSUPPORTED` and `XFAIL`,
+so it also compares a test that lit does not run on your host. It does not expand a substitution that the test defines: a
+command `llc ... %{name}` stops `gmir pass` with exit code 2.
+
 Each GlobalISel `RUN` line selects one configuration. Without `RUN` lines,
 a `.ll` file supplies its target triple in the IR. Use `--run "llc ..."`
 to give one command. A `.mir` input names its

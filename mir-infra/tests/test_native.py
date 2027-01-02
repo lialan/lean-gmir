@@ -2478,7 +2478,7 @@ $w0 = COPY %in0(i32)"""
 
         malformed = 'llc "-global-isel %s'
         command = 'not --crash llc  --global-isel="true" <%s | FileCheck %s'
-        text = ("\ufeff; RUN: " + malformed + "\r\n# RUN: llc %s | FileCheck %s -global-isel\r"
+        text = ("\ufeff; RUN: " + malformed + "\r\n# RUN: llc %s | FileCheck %s -global-isel\n"
                 "# RUN: not --crash llc \\\n# RUN: --global-isel=\"true\" <%s | FileCheck %s")
         self.assertEqual(parse("ir", text)["lines"], [malformed, command])
         self.assertIn("error", parse("llc", malformed))
@@ -2488,6 +2488,21 @@ $w0 = COPY %in0(i32)"""
         mir = "llc '-passes=legalizer' %s"
         self.assertEqual(parse("expectation", "# RUN: " + mir)["lines"], [mir])
         self.assertEqual(parse("replay", "# RUN: " + mir)["lines"], [])
+        # The lines of lit, see _parseKeywords in llvm/utils/lit/lit/TestRunner.py. The text before the keyword has no meaning.
+        for text, lines in (
+                (";; RUN: a\n// RUN: b\n## RUN:c\nRUN: d\n; NOT-RUN: e\n; text RUN: f RUN: g", ["a", "b", "c", "d", "e", "f RUN: g"]),
+                # A backslash joins the next RUN line, also after other lines. lit adds no space.
+                ("; RUN: a -b=\\ \t\n; text\n; REQUIRES: x\n;; RUN:c \\\n// RUN:  d", ["a -b=c   d"]),
+                # lit gives no result for a file with an open backslash. Here it stays, and no such command is complete.
+                ("; RUN: a \\", ["a \\"]),
+                ("; RUN: a \\\n; DEFINE: %{x} = y\n; RUN: b", ["a \\", "b"]),
+                # The first keyword of a line owns the complete line.
+                ("; DEFINE: %{x} = RUN: a\n; REDEFINE: %{x} = RUN: b\n; RUN: c REQUIRES: d", ["c REQUIRES: d"]),
+                ("; RUN: a\n; END. text\n; RUN: b\n; END. \n; RUN: c", ["a", "b"]),
+                # Only a line feed ends a line.
+                ("; RUN: a\r; RUN: b\r\n; run: c\n; RUN : d\n; RUN:", ["a\r; RUN: b", ""])):
+            with self.subTest(text=text):
+                self.assertEqual(parse("all", text)["lines"], lines)
 
     def test_run_options(self):
         def parse(mode, *args, arch=""):

@@ -521,6 +521,8 @@ directory can thus change the question, and can remove an answer. Replay accepts
 - A run of `gmir pass` for one `RUN` line of a file becomes the complete evidence. The evidence is then the same as the one of
   `gmir pass` with `--run`. The same change is possible for several runs, if the list of runs gets the command of `--run`.
 - An input file is removed with all its results. The evidence is then the same as the one of a command without this file.
+- A saved input file is replaced by another file, and the evidence is made again with the tool from this file. Only the SHA-256
+  digest in `inputs` of `question.runs` shows it.
 
 Replay does not accept these changes:
 

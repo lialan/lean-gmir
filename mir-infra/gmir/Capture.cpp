@@ -8,6 +8,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
 #include <fstream>
+#include <tuple>
 namespace mir {
 void save(fs::path p, StringRef text) {
   require(!fs::exists(p), "refuse overwrite");
@@ -82,36 +83,51 @@ std::string describeCrash(StringRef Tool, int Status, StringRef Error,
   return ("subprocess failed: " + Name + " stopped (" + Error + ")").str();
 }
 
+// Find the commands that lit runs, as _parseKeywords in
+// llvm/utils/lit/lit/TestRunner.py does. lit does not look for a comment: the
+// first keyword in a line starts a directive, and the text before it has no
+// meaning. So each line that lit runs is here, also one that is no llc command.
 // Keep incomplete commands visible during discovery so that the driver can
 // diagnose a malformed RUN independently of its siblings.
 static Strings runLines(StringRef Text, bool Strict) {
-  Text.consume_front("\xEF\xBB\xBF");
+  constexpr StringLiteral Space = " \t\r\v\f";
+  constexpr StringLiteral Keywords[] = {
+      "RUN:",           "XFAIL:", "REQUIRES:", "UNSUPPORTED:",
+      "ALLOW_RETRIES:", "END.",   "DEFINE:",   "REDEFINE:"};
   Strings Result;
-  std::string Command;
+  // The last command ends in a backslash, and no directive is after it.
+  bool Open = false;
   while (!Text.empty()) {
-    size_t End = Text.find_first_of("\r\n");
-    StringRef Line = Text.take_front(End);
-    Text = End == StringRef::npos ? StringRef() : Text.drop_front(End + 1);
-    Line = Line.ltrim(" \t");
-    if (!(Line.consume_front(";") || Line.consume_front("#")))
+    StringRef Line, Keyword;
+    std::tie(Line, Text) = Text.split('\n');
+    size_t Begin = StringRef::npos;
+    for (StringRef Candidate : Keywords)
+      if (size_t At = Line.find(Candidate); At < Begin) {
+        Begin = At;
+        Keyword = Candidate;
+      }
+    if (Keyword.empty())
       continue;
-    Line = Line.ltrim(" \t");
-    if (!Line.consume_front("RUN:"))
+    Line = Line.drop_front(Begin + Keyword.size()).rtrim(Space);
+    if (Keyword == "END." && Line.empty())
+      break;
+    // lit keeps these definitions and the commands in one list.
+    if (Keyword.ends_with("DEFINE:"))
+      Open = false;
+    if (Keyword != "RUN:")
       continue;
-    Line = Line.trim(" \t");
-    bool More = Line.consume_back("\\");
-    Command += Line;
-    if (More) {
-      Command += ' ';
-      continue;
+    if (Open) {
+      Result.back().pop_back();
+      Result.back() += Line;
+    } else {
+      Result.push_back(Line.str());
     }
-    Result.push_back(StringRef(Command).trim(" \t").str());
-    Command.clear();
+    Open = StringRef(Result.back()).ends_with("\\");
   }
-  if (!Command.empty()) {
-    require(!Strict, "missing or incomplete llc RUN: use --run");
-    Command.back() = '\\';
-    Result.push_back(std::move(Command));
+  for (auto &Command : Result) {
+    Command = StringRef(Command).trim(Space).str();
+    require(!Strict || !StringRef(Command).ends_with("\\"),
+            "missing or incomplete llc RUN: use --run");
   }
   return Result;
 }

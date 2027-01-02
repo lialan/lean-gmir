@@ -23,7 +23,11 @@ both, forward, failed = Path("question-both"), Path("question-forward"), Path("q
 RUNS, listed, selected = Path("question-runs.mir"), Path("question-listed"), Path("question-selected")
 PAIR, mixed = [Path("question-first.mir"), Path("question-second.mir")], Path("question-mixed")
 failed_runs = Path("question-failed-runs")
+FORMS, forms, SUBSTITUTION = Path("question-forms.ll"), Path("question-forms"), Path("question-substitution.ll")
 LINES = [f"llc -mtriple=amdgcn-amd-amdhsa -mcpu={cpu} -run-pass=legalizer -o - %s" for cpu in ("gfx900", "gfx1250", "gfx900")]
+IR_LINE = "llc -mtriple=aarch64 -global-isel"
+# The two runs of a file with other texts before `RUN:`. The second line is joined as lit joins it.
+FORM_RUNS = [IR_LINE + " -O0 %s -o -", IR_LINE + " -O1    %s -o -"]
 # The old and the new operation. The words are for the directions from old to new and from new to old.
 CASES = {
     "exchanged": ("G_ADD %0, %1", "G_ADD %1, %0", "PROVED", "PROVED"),
@@ -162,6 +166,14 @@ def add_run_line(part, report):
     source.write_text(f"# RUN: {LINES[1]}\n" + source.read_text())
 
 
+def remove_run_line(part, report):
+    """Remove the first RUN line, which starts with `;;`, from the saved input file."""
+    source = part / "input.ll"
+    line, text = source.read_text().split("\n", 1)
+    assert line == ";; RUN: " + FORM_RUNS[0], line
+    source.write_text(text)
+
+
 def saved_inputs(output):
     return {entry["inputs"]["input.mir"] for entry in output["question"]["runs"]}
 
@@ -218,6 +230,21 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     report = run(1, "pass", RUNS, "--output", failed_runs, GMIR_TEST_BIND_ERROR="narrow")
     assert report["counts"] == dict(TOOL_ERROR=3), report["counts"]
     assert run(0, "pass", RUNS, "question-again.mir", "--run", LINES[0], "--output", selected)["counts"] == dict(PROVED=2)
+    # lit finds RUN: after each text, so each of these lines is a run or a skipped line.
+    body = """define i32 @narrow(i32 %x) {
+      %lo = trunc i32 %x to i8
+      %sum = add i8 %lo, 3
+      %r = zext i8 %sum to i32
+      ret i32 %r
+    }
+    """
+    FORMS.write_text(f";; RUN: {FORM_RUNS[0]}\n; // RUN: {IR_LINE} -O1 \\\n; text\n; text RUN:   %s -o -\n"
+                     f";; RUN: not {IR_LINE} %s\n; RUN: %{{run}} %s\n" + body)
+    assert run(0, "pass", FORMS, "--pass", "legalizer", "--output", forms)["counts"] == dict(PROVED=2)
+    # The tool does not expand a substitution. It names the line, and it gives no result for the other one.
+    SUBSTITUTION.write_text(f"; RUN: {FORM_RUNS[0]}\n; DEFINE: %{{opts}} = -O1\n;; RUN: {IR_LINE} %{{opts}} %s -o -\n" + body)
+    error = run(2, "pass", SUBSTITUTION, "--pass", "legalizer", "--output", "question-substitution")
+    assert "illegal token" in error and "%{opts}" in error, error
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
     check(answer(both), "both", dict(PROVED=1, REFUTED=2, UNSUPPORTED=1), {"total": 3, "new_refines_old": 3, "old_refines_new": 3}, ["no_model"])
@@ -266,6 +293,13 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     assert saved_inputs(output) == {digests[1]} and not {"skippedRunLines", "runsNotInEvidence"} & output["question"].keys(), output
     # A RUN line that is added to the saved input file is an error: the list has no run for it.
     assert again in answer(run_list(listed, "added-line", [0, 1, 2], edit=add_run_line), code=2)
+    output = answer(forms)
+    assert [entry["run"] for entry in output["question"]["runs"]] == FORM_RUNS, output["question"]
+    assert (output["question"]["skippedRunLines"], "runsNotInEvidence" in output["question"]) == (2, False), output["question"]
+    # Without its line in the saved file, the first run has no place in the list. Without the run, the output names the line.
+    assert again in answer(run_list(forms, "removed-line", [0, 1], edit=remove_run_line), code=2)
+    missing = answer(forms / "run-1")["question"]["runsNotInEvidence"]
+    assert [entry["run"] for entry in missing] == FORM_RUNS[:1], missing
     answer(failed_runs, code=2)
     output = answer(run_list(failed_runs, "error", [0, 1, 2], edit=hide_run_error))
     assert (output["counts"], output["checked"]["total"], output["notChecked"]["total"]) == (dict(UNKNOWN=3), 0, 3), output
