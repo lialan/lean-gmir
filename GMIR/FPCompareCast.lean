@@ -199,6 +199,20 @@ theorem number_mask {w : Nat} (x : BitVec w) :
   simp only [classify, nan, classBit]
   repeat' first | rfl | split
 
+/-- Replacing the sign bit preserves the nnan check on the magnitude source. -/
+theorem number_masked_or {w : Nat} (x y a b : BitVec w) (hw : 0 < w)
+    (ha : a = ~~~(BitVec.intMin w)) (hb : b = BitVec.intMin w) :
+    classify 1020 (.val ((x &&& a) ||| (y &&& b))) = classify 1020 (.val x) := by
+  subst a b
+  have low : ((x &&& ~~~(BitVec.intMin w)) ||| (y &&& BitVec.intMin w)) &&&
+      ~~~(BitVec.intMin w) = x &&& ~~~(BitVec.intMin w) := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    grind
+  rw [number_mask, number_mask, nan_iff, nan_iff, ← magnitude_abs hw (_ ||| _),
+    low, magnitude_abs hw]
+
 /-- With nnan on the source and the first extension, the intermediate
     format is exact and no NaN payload choice is observable. -/
 theorem extend_half_nnan (env : FPEnv) (n m k : Nat) (a : Value 16) :

@@ -524,6 +524,7 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   bool SignedMinMax = false, UnsignedMinMax = false, BitOps = false,
        TrailingPoison = false;
   bool Intrinsic = false, Orc = false, Scale = false, Split = false;
+  bool CheckedOr = false;
   bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
        FromInt = false, Normal = false, UnsignedField = false;
   for (auto &Node : array(Dag, "nodes")) {
@@ -552,6 +553,11 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
     Sign |= Op == "G_FNEG" || Op == "G_FABS";
     CopySign |= Op == "G_FCOPYSIGN";
     ClassTest |= Op == "G_IS_FPCLASS:1020";
+    if (Op == "G_IS_FPCLASS:1020") {
+      const auto &Arg = arr(arr(arr(Node)[2])[0]);
+      CheckedOr |= Arg[0] == "n" &&
+                   arr(array(Dag, "nodes")[integer(Arg[1])])[0] == "G_OR";
+    }
     Normal |= Op == "G_IS_FPCLASS:256";
     UnsignedField |= Op == "G_UBFX";
     SignedMinMax |= Op == "G_SMIN" || Op == "G_SMAX";
@@ -839,7 +845,12 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   // unguarded refinement. Never remove a target check.
   // A median may check the input directly where the source checks
   // an intermediate result. Preserve the source NaN conditions.
-  if (ClassTest && !SignedMinMax)
+  // A lowered copysign retains the magnitude check on the masked result.
+  bool CheckedSign = CopySign && CheckedOr;
+  if (CheckedOr)
+    S << "  all_goals try ((repeat first | exact Refines.refl _ | apply "
+         "refineCheck | apply dropCheck) <;> done)\n";
+  if (ClassTest && !SignedMinMax && !CheckedSign)
     S << "  all_goals repeat apply dropCheck\n";
   if (Used.size() > 4 && array(Dag, "outputs").size() == 1 &&
       isModularSum(array(Dag, "nodes"))) {
@@ -959,7 +970,10 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   all_goals )";
   S << (CopySign || Scale || MultiplyOverflow ? "simp (disch := decide +kernel)"
                                               : "simp");
-  S << (TrailingPoison ? " [*, refines_iff, " : " [*, Refines, ");
+  S << (TrailingPoison || CheckedSign ? " [*, refines_iff, "
+                                      : " [*, Refines, ");
+  if (CheckedSign)
+    S << "FPConvert.number_masked_or, ";
   if (MultiplyOverflow)
     S << "smulOverflow_two, umulOverflow_two, BitVec.mul_two, ";
   if (ClassTest && SignedMinMax)
@@ -1003,6 +1017,11 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
     rename_i b
     rcases BitVec.eq_zero_or_eq_one b with rfl | rfl <;> simp
     done
+)";
+  if (CheckedSign)
+    S << R"(  all_goals try
+    simp only [FPBits.classify]
+    repeat' (split <;> simp [*])
 )";
   // Normalize swapped equality tests before grind expands their operands.
   if (Compare)

@@ -481,6 +481,24 @@ std::string lowerFloatPart(const V &Side, O &Program,
   return {};
 }
 
+// Follow the final register write through an extension and any bitcasts.
+// Legalization can remove both bitcasts around an i16 sign mask.
+static const Node *extendedResult(const Graph &G, const Node &Last) {
+  if (Last.op != "COPY" || !Last.defs.empty())
+    return nullptr;
+  const Node *N = &Last;
+  do {
+    if (N->inputs.size() != 1 ||
+        N->inputs[0].def >= unsigned(N - G.nodes.data()))
+      return nullptr;
+    const auto *Input = &G.nodes[N->inputs[0].def];
+    if (N == &Last && Input->op != "G_ANYEXT")
+      return nullptr;
+    N = Input;
+  } while (N->op == "G_ANYEXT" || N->op == "G_BITCAST");
+  return N;
+}
+
 // \p Flow is true if the function has a form that bindFloatFlow can have.
 static V bindModel(const Pair &P, const O &Analysis, O &Location,
                    StringRef Profile, bool ComposeRegions, bool &Flow,
@@ -940,6 +958,20 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     });
   };
   s.UntypedHalf = gpu && !Interface && !HasBFloat(f) && !HasBFloat(h);
+  // A bare i16 mask cannot distinguish half from bfloat. Require a typed
+  // copysign on the other side at the same output, checked by left == right.
+  if (s.UntypedHalf && Effects.AnyExt) {
+    auto IsHalf = [](const Graph &G, const Node *N) {
+      return N && N->op == "G_FCOPYSIGN" && N->defs.size() == 1 &&
+             arr(G.RegisterAttrs.at(N->defs[0]))[0] == "f16";
+    };
+    const auto *Before = extendedResult(old, OldLast);
+    const auto *After = extendedResult(now, NewLast);
+    if (IsHalf(old, Before))
+      s.HalfCopySignOr = After;
+    else if (IsHalf(now, After))
+      s.HalfCopySignOr = Before;
+  }
   if (s.ThreadPointer && (s.choice || Effects.AnyExt || s.Division || s.memory))
     return gap("unsupported RISC-V thread pointer context");
   s.InsertReturn = XLen && s.choice && f.getString("features") == "+v" &&
@@ -2630,7 +2662,7 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
   if (!isBound(Binding))
     return Binding;
   const auto &New = object(obj(P.now), "facts");
-  if (auto Flag = findUnmodeledFlag(New)) {
+  if (auto Flag = findUnmodeledFlag(New, obj(Binding), /*New=*/true)) {
     const auto &MI = obj(array(New, "mi")[Flag->first]);
     Location = O{{"side", "new"},
                  {"mi", Flag->first},
@@ -2640,7 +2672,8 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
     return O{{"kind", "UNSUPPORTED"},
              {"reason", unmodeledFlagReason(Flag->second)}};
   }
-  if (auto Flag = findUnmodeledFlag(object(obj(P.old), "facts"))) {
+  if (auto Flag = findUnmodeledFlag(object(obj(P.old), "facts"), obj(Binding),
+                                    /*New=*/false)) {
     auto &B = *Binding.getAsObject();
     B["ignoredFlag"] = Flag->second;
     if (auto *Refutation = B.getObject("refutation"))

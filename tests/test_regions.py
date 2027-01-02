@@ -1306,12 +1306,45 @@ class NativeBatch(unittest.TestCase):
             return ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",
                     f"%2:_(i32) = {flag}G_OR %0, %1", "$vgpr2 = COPY %2(i32)"]
 
+        def masked_or(flag, mask=2147483647):
+            return ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",
+                    f"%2:_(i32) = G_CONSTANT i32 {mask}", "%3:_(i32) = G_CONSTANT i32 -2147483648",
+                    "%4:_(i32) = G_AND %0, %2", "%5:_(i32) = G_AND %1, %3",
+                    f"%6:_(i32) = {flag}disjoint G_OR %4, %5", "$vgpr2 = COPY %6(i32)"]
+
+        def two_ors(flag):
+            return [*masked_or(flag)[:-1], f"%7:_(i32) = {flag}disjoint G_OR %6, %0",
+                    "$vgpr2 = COPY %7(i32)"]
+
+        half = ["%0:_(i32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(i16) = G_TRUNC %0"]
+        result = ["%9:_(i32) = G_ANYEXT %8", "$vgpr0 = COPY %9(i32)"]
+        original = [*half, "%3:_(f16) = G_BITCAST %2(i16)", "%4:_(f16) = nnan G_FCOPYSIGN %3, %1",
+                    "%8:_(i16) = G_BITCAST %4(f16)", *result]
+
+        def lowered(flag):
+            return [*half, "%3:_(i32) = G_BITCAST %1(f32)", "%4:_(i32) = G_CONSTANT i32 16",
+                    "%5:_(i32) = G_LSHR %3, %4", "%6:_(i16) = G_TRUNC %5",
+                    "%10:_(i16) = G_CONSTANT i16 32767", "%11:_(i16) = G_CONSTANT i16 -32768",
+                    "%7:_(i16) = G_AND %2, %10", "%12:_(i16) = G_AND %6, %11",
+                    f"%8:_(i16) = {flag}disjoint G_OR %7, %12", *result]
+
+        def unrelated_half(flag):
+            ops = lowered(flag)
+            return [*ops[:3], "%13:_(f16) = G_BITCAST %2(i16)",
+                    "%14:_(f16) = G_FCOPYSIGN %13, %1", *ops[3:]]
+
         def sign_only(flag):
             return ["%0:_(i32) = G_CONSTANT i32 0", "%1:_(f32) = G_BITCAST %0(i32)",
                     "%2:_(f32) = COPY $vgpr0", f"%3:_(f32) = {flag}G_FCOPYSIGN %1, %2",
                     "$vgpr1 = COPY %3(f32)"]
 
         pairs = {
+            "lowered_half": (original, lowered("nnan ")),
+            "ambiguous_half": (lowered(""), lowered("nnan ")),
+            "unrelated_half": (unrelated_half(""), unrelated_half("nnan ")),
+            "two_ors": (two_ors(""), two_ors("nnan ")),
+            "masked_nan": (masked_or(""), masked_or("nnan ")),
+            "wrong_mask": (masked_or(""), masked_or("nnan ", 2147483646)),
             "overlap": (bit_or(""), bit_or("nnan disjoint ")),
             "sign_nan": (sign_only(""), sign_only("nnan ")),
             "other_flags": (copy_sign("ninf G_FCOPYSIGN %0, %1"), copy_sign("G_FCOPYSIGN %0, %1")),
@@ -1348,10 +1381,20 @@ class NativeBatch(unittest.TestCase):
             # The flag makes only the new result poison.
             self.assertIsNotNone(old)
             self.assertIsNone(new)
-            overlap = rows["overlap"]
-            # The model of G_OR reads disjoint and not nnan.
-            self.assertEqual(overlap["status"], "UNSUPPORTED")
-            self.assertTrue(overlap["reason"].startswith("unsupported flag nnan on G_OR: "), overlap)
+            half_row = rows["lowered_half"]
+            self.assertEqual(half_row["forwardStatus"], "PROVED", half_row)
+            self.assertEqual(rows["ambiguous_half"]["status"], "UNSUPPORTED")
+            self.assertEqual(rows["unrelated_half"]["status"], "UNSUPPORTED")
+            masked = rows["masked_nan"]
+            self.assertEqual((masked["forwardStatus"], masked["reverse"]["status"]),
+                             ("REFUTED", "PROVED"), masked)
+            _, [(old, new)] = masked["witness"]
+            self.assertGreater(old & 0x7fffffff, 0x7f800000)
+            self.assertIsNone(new)
+            for name in ("overlap", "wrong_mask", "two_ors"):
+                row = rows[name]
+                self.assertEqual(row["status"], "UNSUPPORTED", row)
+                self.assertTrue(row["reason"].startswith("unsupported flag nnan on G_OR: "), row)
             inputs, [(old, new)] = rows["wrong_sign"]["witness"]
             self.assertEqual(inputs[1] >> 63, 1)
             self.assertEqual(old ^ new, 1 << 31)

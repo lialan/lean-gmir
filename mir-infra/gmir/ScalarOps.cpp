@@ -239,10 +239,28 @@ std::string unmodeledFlags(const O &MI) {
 }
 
 std::optional<std::pair<unsigned, std::string>>
-findUnmodeledFlag(const O &Facts) {
-  for (auto [I, MI] : llvm::enumerate(array(Facts, "mi")))
-    if (auto Flags = unmodeledFlags(obj(MI)); !Flags.empty())
-      return std::pair(unsigned(I), std::move(Flags));
+findUnmodeledFlag(const O &Facts, const O &Binding, bool New) {
+  for (auto [I, MI] : llvm::enumerate(array(Facts, "mi"))) {
+    auto Flags = unmodeledFlags(obj(MI));
+    if (Flags.empty())
+      continue;
+    // Only the scalar programs that emitted both checks read nnan on OR.
+    // A different model or a second, unguarded OR must still fail closed.
+    if (Flags == "nnan on G_OR" && !Binding.get("refutation")) {
+      auto Kind = Binding.getString("kind");
+      const auto *Sides = Kind == "Rule"     ? Binding.getArray("programs")
+                          : Kind == "Choice" ? Binding.getArray("effects")
+                                             : nullptr;
+      const auto *Side = Sides ? (*Sides)[New].getAsObject() : nullptr;
+      const auto *Insts = Side ? Side->getArray("insts") : nullptr;
+      if (Insts && llvm::any_of(*Insts, [&](const V &Step) {
+            const auto &Inst = arr(Step);
+            return Inst[0] == I && Inst[3] == "G_OR!nnan!disjoint";
+          }))
+        continue;
+    }
+    return std::pair(unsigned(I), std::move(Flags));
+  }
   return std::nullopt;
 }
 
@@ -253,12 +271,39 @@ std::string unmodeledFlagReason(StringRef Flag) {
       .str();
 }
 
+// LegalizerHelper::lowerFCopySign carries nnan onto the final integer OR.
+// Its operands are the magnitude and a signed zero, so the magnitude and
+// the result have the same NaN classification.
+static bool isCopySignOr(const Graph &G, unsigned I) {
+  const auto &N = G.nodes[I];
+  if (N.inputs.size() != 2 || N.defs.size() != 1)
+    return false;
+  const auto &Type = arr(G.RegisterAttrs.at(N.defs[0]))[0];
+  if (Type != "i16" && Type != "i32")
+    return false;
+  auto HasMask = [&](unsigned Def, StringRef Mask) {
+    if (Def >= G.nodes.size() || G.nodes[Def].op != "G_AND" ||
+        G.nodes[Def].inputs.size() != 2)
+      return false;
+    unsigned C = G.nodes[Def].inputs[1].def;
+    if (C >= G.nodes.size() || G.nodes[C].op != "G_CONSTANT")
+      return false;
+    const auto &Ops = array(G.mi(C), "operands");
+    return Ops.size() == 2 && obj(Ops[1]).getString("bits") == Mask;
+  };
+  return HasMask(N.inputs[0].def, Type == "i16" ? "7fff" : "7fffffff") &&
+         HasMask(N.inputs[1].def, Type == "i16" ? "8000" : "80000000");
+}
+
 // Only use predicates and flag combinations with an explicit Lean encoding.
 // Keep flags on the program instruction. The expression graph below gives
 // them an equivalent representation in GMIR's existing Rule grammar.
 std::string scalarOp(const Graph &G, unsigned I) {
   // Binding requires integral pointers and equal index and register widths.
   auto Op = scalarOp(G.mi(I));
+  if (Op == "G_OR!disjoint" &&
+      (num(G.mi(I), "flags") & MachineInstr::FmNoNans) && isCopySignOr(G, I))
+    return "G_OR!nnan!disjoint";
   if (Op == "G_INTRINSIC") {
     const auto &Ops = array(G.mi(I), "operands");
     if (Ops.size() == 3) {
@@ -455,8 +500,8 @@ std::string scalarOp(const O &MI) {
   // bindGMIR limits the claims of such a function (modeledFlags).
   if (Op == "G_SELECT" && Flags == MachineInstr::IsExact)
     return Op;
-  // The lowering of G_FCOPYSIGN gives its flags to an integer OR. No model
-  // reads this flag on G_OR, so the same limit applies.
+  // Only the graph can identify the masked OR of a lowered G_FCOPYSIGN.
+  // findUnmodeledFlag limits claims for every other OR with nnan.
   if (Op == "G_OR")
     Flags &= ~unsigned(MachineInstr::FmNoNans);
   if (!Flags)
@@ -678,6 +723,11 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
       Result = push("require", A(widths), A{Valid, Result});
     }
     return Result;
+  }
+  if (flags == "nnan!disjoint") {
+    auto Number = push("G_IS_FPCLASS:1020", A{1}, A{Result});
+    Result = push("require", A(widths), A{Number, Result});
+    flags = "disjoint";
   }
   if (flags == "disjoint") {
     auto Common = push("G_AND", A(widths), A(args));

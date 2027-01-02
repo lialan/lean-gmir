@@ -214,12 +214,11 @@ std::string fpProgramOp(const O &MI);
 // The same, with the facts of the function for an operation that needs them.
 std::string fpProgramOp(const Graph &, unsigned);
 unsigned allowedFPClasses(StringRef Flags);
-// The flags of an instruction that can make its result poison in LLVM and that
-// no model reads for this opcode, with the opcode: "nnan on G_OR".
+// Poison flags not covered by the opcode alone, e.g. "nnan on G_OR".
 std::string unmodeledFlags(const O &MI);
-// The first instruction with such a flag: its number and the text.
+// Return the first such flag that the binding does not model.
 std::optional<std::pair<unsigned, std::string>>
-findUnmodeledFlag(const O &Facts);
+findUnmodeledFlag(const O &Facts, const O &Binding, bool New);
 // The reason of a direction that has such a flag on its new side.
 std::string unmodeledFlagReason(StringRef Flag);
 std::string scalarOp(const Graph &, unsigned);

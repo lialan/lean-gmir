@@ -2142,6 +2142,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
            extract = n.op == "G_UBFX" || n.op == "G_SBFX";
       bool Sign = n.op == "G_FABS" || n.op == "G_FNEG";
       bool CopySign = n.op == "G_FCOPYSIGN";
+      if (op == "G_OR!nnan!disjoint" && w == 16 && &n != HalfCopySignOr)
+        return fail("ambiguous floating format on masked G_OR");
       bool BitCount = IsShape(ValueShape::Count) || Scan;
       bool Reverse = IsShape(ValueShape::Reverse);
       if (Threeway && w < 2)

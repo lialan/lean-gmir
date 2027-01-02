@@ -1317,11 +1317,17 @@ void emitInstruction(raw_ostream &s, const A &mi) {
       s << ") (";
       ++close;
     }
-  } else if (flags == "disjoint") {
+  } else if (flags == "disjoint" || flags == "nnan!disjoint") {
     s << ".requireBit (.cmp .eq (.bin .and";
     inputs();
     s << ") (.lit 0)) (";
     ++close;
+    if (flags == "nnan!disjoint") {
+      s << ".requireBit (.fpClass 1020 (.bin .or";
+      inputs();
+      s << ")) (";
+      ++close;
+    }
   } else if (flags == "same") {
     s << ".requireBit (.cmp .sge (.bin .xor";
     inputs();

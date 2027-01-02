@@ -62,6 +62,7 @@ struct Scalar {
   bool Division = false, Vector = false, FPProgram = false;
   // A floating-point operation on s16 has the format IEEE half.
   bool UntypedHalf = false;
+  const Node *HalfCopySignOr = nullptr;
   bool PacksLanes = false;
   // A read has bits that the list of live-ins does not declare. The entry
   // contract does not cover them.
