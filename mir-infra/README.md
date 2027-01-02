@@ -33,6 +33,39 @@ driver. Use a clean build directory when changing compiler, LLVM tree, or
 ABI. The relink recipe consumes the pinned Ninja link command. It has
 not been ported to shared-library builds or Windows.
 
+In a fresh linked Git worktree, bootstrap builds LLVM once under
+`$GMIR_CACHE/local-builds` (default `~/.cache/lean-gmir/local-builds`).
+Worktrees with the same LLVM pin, Clang, build options and compiler and linker
+flags share this build through a `.build/llvm` symlink. Concurrent bootstraps
+wait for the first build to finish. A standalone checkout keeps its local build.
+To reuse an existing bootstrap build in a fresh tree, run
+`LLVM_ROOT=/absolute/path/to/.build/llvm sh mir-infra/bootstrap.sh`.
+Bootstrap checks the shared build and leaves it unchanged. Use a fresh
+worktree to change the build settings. The tools in `.build/mir` stay private.
+
+`lake build` uses Lake's local artifact cache and restores the files in
+`.lake/build`. Keep `LAKE_CACHE_DIR` and your checkouts on the same file system
+to share unchanged files through hard links. Treat the restored files as
+read-only. Rebuild after editing the sources.
+
+For a foreground job on the current commit, run a temporary detached worktree
+and save results at an absolute path outside it. For example, after building
+LLVM in the current checkout, run
+
+```sh
+export LLVM_ROOT="$(cd .build/llvm && pwd -P)"
+sh mir-infra/with-worktree.sh sh -ec '
+  lake build
+  sh mir-infra/bootstrap.sh
+  sh mir-infra/tests/isolated.sh "$1" chain
+' job "$PWD/.build/check-chain"
+```
+
+The wrapper removes its own worktree on success if the checkout and HEAD
+are unchanged and only `.lake/build`, `.build/mir` and the LLVM symlink remain.
+It prints the retained path on failure or when other files remain, including
+ignored results. Never save evidence in the two disposable build directories.
+
 The `tools` target uses the headers, generated combiner tables and static
 libraries from that build, including LLVMAsmParser and LLVMTableGen.
 The `capture` target rebuilds only `mir-llc`. The binaries in `.build/mir`
@@ -640,6 +673,14 @@ Retain `native-llvm.git` and `native-tools` under `GMIR_CACHE` (default
 `.build` for PRs). Strict replay rederives the patch and endpoints with these
 local objects and binaries. It needs neither a live API nor a new build.
 
+Concurrent requests for the same revision and target share one build
+through `flock`. Set `GMIR_PR_CACHE_MIB` to limit the total size in MiB of
+the published `llc` binaries in `native-tools`. Use the same setting for
+all writers to a shared cache. The default is unlimited. A limit of zero
+allows only cache hits. A build that would exceed the limit fails without
+evicting any compiler needed for replay. Temporary build files and Git
+objects are outside this limit.
+
 For trusted local builds, pass `--pr-tools tools.json` to both
 `verify --pr` and `replay --strict`. The manifest maps each full Git ID
 (main commit and patched tree) to backend names such as `AMDGPU`.
@@ -1051,6 +1092,11 @@ sh mir-infra/tests/workflows.sh test_analysis.Analysis.test_header_layout
 sh mir-infra/tests/isolated.sh .build/check-chain chain
 python3 mir-infra/tests/census.py .build/check-ubfx --file postlegalizercombiner-ubfx.mir
 ```
+
+The isolation and dispatch tests hard-link executables into each fresh directory
+and copy them if linking fails. On success they remove staged tools and model
+copies, keeping reports and evidence. On failure they leave the directory for
+inspection. The CI shard runner deletes its temporary tree after saving the log.
 
 Isolation accepts one or more suite names (Python filename stems, `chain`,
 `expectation`, or `pull-request`). Each selected suite still runs its replay

@@ -1,5 +1,7 @@
 name = "lean-gmir"
 version = "0.1.0"
+enableArtifactCache = true
+restoreAllArtifacts = true
 defaultTargets = ["GMIR", "RegionCore", "gmir", "gmir-core"]
 
 [[lean_lib]]

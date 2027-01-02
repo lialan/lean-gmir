@@ -126,13 +126,20 @@ if [ "${1:-all}" != capture ]; then
   } > "$build/tools.ninja"
   ninja -f "$build/tools.ninja" -j "${JOBS:-3}"
   cd "$build"
-  compile "$main" "$search" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/mir"
-  compile "$checker" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/mir-check"
+  # Isolated suites may still have hard links to the previous tools.
+  link_tool() {
+    tool=$1
+    shift
+    compile "$@" -o "$tool.new"
+    mv "$tool.new" "$tool"
+  }
+  link_tool mir "$main" "$search" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a"
+  link_tool mir-check "$checker" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a"
   libs=""
   for lib in TableGen AsmParser Core Remarks BitstreamReader Option BinaryFormat TargetParser Support Demangle; do
     libs="$libs $out/lib/libLLVM$lib.a"
   done
   # AsmParser pulls in compression support and its platform dependencies.
   ninja -C "$out" -t commands bin/llc | grep ' -o bin/llc ' | sed 's/.*libLLVMDemangle.a //;s/ && :$//' > "$build/system.rsp"
-  compile $bridge $objs $libs @"$build/system.rsp" -o "$build/gmir-native"
+  link_tool gmir-native $bridge $objs $libs @"$build/system.rsp"
 fi

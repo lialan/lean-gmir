@@ -4,6 +4,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD
+. ./mir-infra/tests/runtime.sh
 target=${1:?fresh test directory, or --list}
 shift
 # Use the same suite list and the same checks for focused and full runs.
@@ -40,19 +41,19 @@ mkdir -p "$target"/.lake/build/bin "$target"/.build/mir \
 mkdir -p "$target"/.build/llvm/out/bin
 mkdir "$target"/mir-infra
 cp mir-infra/build-pr.sh mir-infra/lean_bridge.py "$target"/mir-infra/
-cp .build/llvm/out/bin/FileCheck "$target"/.build/llvm/out/bin/
+stage_tool .build/llvm/out/bin/FileCheck "$target"/.build/llvm/out/bin/
 cp lean-toolchain lakefile.toml lake-manifest.json GMIR.lean AMDGCN.lean "$target/"
 cp -R GMIR "$target/"
 cp -R region-core/lean "$target/region-core/"
 cp tests/Trust.lean "$target/tests/"
 ln -s "$root/.lake/build/lib" "$target/.lake/build/lib"
-cp .lake/build/bin/gmir "$target/.lake/build/bin/"
+stage_tool .lake/build/bin/gmir "$target/.lake/build/bin/"
 # CI installs a leanchecker that checks each library content one time.
 if [ -x .lake/build/bin/leanchecker ]; then
   cp .lake/build/bin/leanchecker "$target/.lake/build/bin/"
 fi
 for exe in mir mir-check gmir-native mir-llc; do
-  cp "${MIR_BUILD:-.build/mir}/$exe" "$target/.build/mir/"
+  stage_tool "${MIR_BUILD:-.build/mir}/$exe" "$target/.build/mir/"
 done
 cd "$target"
 unset GMIR_MIR_ENGINE PYTHONPATH GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
@@ -108,3 +109,7 @@ for phase in prove replay; do
     esac
   done
 done
+remove_tools
+rm -f .lake/build/lib lean-toolchain lakefile.toml lake-manifest.json GMIR.lean AMDGCN.lean \
+  tests/Trust.lean mir-infra/build-pr.sh mir-infra/lean_bridge.py
+rm -r GMIR region-core/lean

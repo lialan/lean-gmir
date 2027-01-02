@@ -157,7 +157,7 @@ or local LLVM checkout is required.
 
 For supported IR tests the checker builds and executes PR code inside
 Linux bubblewrap sandboxes. Enable unprivileged user namespaces and install
-bubblewrap, tar, CMake, Ninja, Clang and LLD. Build tools other than
-CMake must be available under `/usr`. A cold run can take several minutes
-and needs several GiB of storage. If isolation or compilation fails, the
-report identifies the affected runs as unsupported.
+bubblewrap, tar, flock (util-linux), CMake, Ninja, Clang and LLD. Build tools
+other than CMake must be available under `/usr`. A cold run can take several
+minutes and needs several GiB of storage. If isolation or compilation fails,
+the report identifies the affected runs as unsupported.

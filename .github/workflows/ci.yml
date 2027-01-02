@@ -127,6 +127,11 @@ jobs:
           git init -q --bare "$MIR_LLVM_REPO"
           git --git-dir="$MIR_LLVM_REPO" remote add origin https://github.com/llvm/llvm-project.git
           git --git-dir="$MIR_LLVM_REPO" fetch -q --depth=1 $FILTER origin "$LLVM_PIN"
+      - name: Check shared builds and temporary worktrees
+        run: |
+          PATH="$SYSTEM_PATH" sh mir-infra/tests/llvm-share.sh
+          sh mir-infra/tests/pr-cache.sh
+          sh mir-infra/tests/with-worktree.sh
       - name: Build LLVM
         if: steps.llvm.outputs.cache-hit != 'true'
         run: PATH="$SYSTEM_PATH" sh mir-infra/bootstrap.sh llvm
@@ -176,7 +181,11 @@ jobs:
           for part in lake native; do zstd -dc $part.tar.zst | tar -xf - && rm $part.tar.zst; done
           install -m 755 .github/leanchecker .lake/build/bin/leanchecker
       - name: Check default dispatch
-        run: sh mir-infra/tests/no-fallback.sh "$RUNNER_TEMP/isolated"
+        run: |
+          sh mir-infra/tests/no-fallback.sh "$RUNNER_TEMP/isolated"
+          test -f "$RUNNER_TEMP/isolated/evidence/request.json"
+          test ! -e "$RUNNER_TEMP/isolated/.build/mir/mir-llc"
+          test ! -e "$RUNNER_TEMP/isolated/.lake/build/bin/gmir"
       - name: Check the proofs and the strict replay of one pass
         if: ${{ !cancelled() }}
         run: |

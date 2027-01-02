@@ -3,18 +3,19 @@
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD
+. ./mir-infra/tests/runtime.sh
 bin=$(cd "${MIR_BUILD:-.build/mir}" && pwd)
 mkdir "$1"
 cd "$1"
 mkdir -p .lake/build/bin .build/mir
-cp "$root/.lake/build/bin/gmir" .lake/build/bin/
+stage_tool "$root/.lake/build/bin/gmir" .lake/build/bin
 unset GMIR_MIR_ENGINE PYTHONPATH
 gm=.lake/build/bin/gmir
 fixture=$root/tests/gmir/legalize-i8.ll
 if PATH=/missing "$gm" pass "$fixture" --pass legalizer --diff-only >missing.out 2>missing.err; then exit 1; fi
 grep -q 'build the LLVM backend' missing.err
 for tool in mir-llc mir mir-check gmir-native; do
-  cp "$bin/$tool" .build/mir/
+  stage_tool "$bin/$tool" .build/mir
 done
 for engine in paired invalid; do
   for command in verify pass replay; do
@@ -49,7 +50,7 @@ checks=$root/mir-infra/tests/expectation.mir
 if PATH=/missing "$gm" verify --mir-checks "$checks" --diff-only >out 2>err; then exit 1; fi
 grep -q FileCheck err
 mkdir -p .build/llvm/out/bin
-cp "$root"/.build/llvm/out/bin/FileCheck .build/llvm/out/bin/
+stage_tool "$root"/.build/llvm/out/bin/FileCheck .build/llvm/out/bin
 PATH=/missing "$gm" verify --mir-checks "$checks" --diff-only --output expectation >result
 grep -q '"fileCheck":"passed"' result
 mv .build/mir/mir disabled-search
@@ -68,3 +69,4 @@ cmp checked direct
 if PATH=/missing "$gm" pass "$fixture" --pass legalizer --diff-only >search.out 2>search.err; then exit 1; fi
 grep -Eq 'executable not found|subprocess failed: .*No such file or directory' search.err
 echo 'Public dispatch, missing backend, missing search and isolated structural replay passed'
+remove_tools
