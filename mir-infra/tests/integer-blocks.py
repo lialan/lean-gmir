@@ -77,6 +77,52 @@ def inside(left):
     return [*lines, "bb.4:", "S_ENDPGM 0"]
 
 
+def copied(extra="", source="%x", end=""):
+    """A COPY of the first input. It can have one more operand."""
+    return straight(f"$vgpr0_vgpr1 = COPY %z(s64){end}", first=[f"%z:_(s64) = COPY {source}{extra}"])
+
+
+def loaded(extra="", source="%x", end=""):
+    """The same COPY in one block with a load, a floating-point operation and a store."""
+    return ["bb.0:", "liveins: $vgpr0_vgpr1, $vgpr2_vgpr3, $vgpr4", *ENTRY, FLOAT[0], "%p:_(p1) = COPY $vgpr2_vgpr3",
+            "%v:_(f32) = G_LOAD %p(p1) :: (load (f32), addrspace 1)", "%a:_(f32) = G_FADD %v, %f",
+            "G_STORE %a(f32), %p(p1) :: (store (f32), addrspace 1)", f"%z:_(s64) = COPY {source}{extra}",
+            f"$vgpr0_vgpr1 = COPY %z(s64){end}", "S_ENDPGM 0, implicit $vgpr0_vgpr1"]
+
+
+def views(extra=", implicit $vgpr2_vgpr3", source="%x"):
+    """A COPY in a function that reads $vgpr0_vgpr1 also as $vgpr0."""
+    lines = loaded(extra, source)
+    lines.insert(2, "%s:_(s32) = COPY $vgpr0")
+    return lines
+
+
+# The source of a COPY, its extra operand and the register in the reason. This register is not the source.
+EXTRA = {
+    "use": ("%x", ", implicit $vgpr2_vgpr3", "VGPR2_VGPR3"),
+    "kill": ("%x", ", implicit killed $vgpr2_vgpr3", "VGPR2_VGPR3"),
+    "define": ("%x", ", implicit-def $vgpr2_vgpr3", "VGPR2_VGPR3"),
+    "dead": ("%x", ", implicit-def dead $vgpr2_vgpr3", "VGPR2_VGPR3"),
+    "entry": ("$vgpr0_vgpr1", ", implicit $vgpr2_vgpr3", "VGPR2_VGPR3"),
+    # No COPY reads these registers, so they are not inputs.
+    "entry_define": ("$vgpr0_vgpr1", ", implicit-def $vgpr9", "VGPR9"),
+    "pair": ("%x", ", implicit $vgpr1_vgpr2", "VGPR1_VGPR2"),
+    # LLVM makes this form for a value that leaves a loop. EXEC is not an input.
+    "exec": ("%x", ", implicit $exec", "EXEC"),
+}
+
+
+def extras():
+    """Each form of EXTRA on the old and on the new side, against a correct and a wrong source without an extra operand."""
+    for form, (source, extra, register) in EXTRA.items():
+        reason = f"COPY with an extra operand {register}"
+        for place, function in (("block", copied), ("load", loaded)):
+            for name, other in (("right", "%x"), ("wrong", "%y")):
+                pair = function(extra, source), function(source=other)
+                yield f"copy_{form}_{place}_{name}", (*pair, "UNSUPPORTED", reason)
+                yield f"copy_{form}_{place}_{name}_back", (*pair[::-1], "UNSUPPORTED", reason)
+
+
 # The two sides, the correct verdict, and the reason of UNSUPPORTED.
 CASES = {
     # A rewrite in one block, and the PHI of its result.
@@ -130,6 +176,17 @@ CASES = {
     "leave_parts": (diamond(end=PARTS), diamond(left=halves(), end=PARTS), "UNSUPPORTED", "S_SETPC_B64: unsupported target"),
     "indirect": (inside(WIDE), inside(halves()), "UNSUPPORTED",
                  "S_SETPC_B64: an indirect branch without a resolved target"),
+    # A COPY has one source.
+    "copy": (copied(), copied(source="$vgpr0_vgpr1"), "PROVED", ""),
+    "copy_other": (copied(), copied(source="%y"), "REFUTED", ""),
+    "copy_load": (loaded(), loaded(source="$vgpr0_vgpr1"), "PROVED", ""),
+    "copy_load_other": (loaded(), loaded(source="%y"), "REFUTED", ""),
+    "copy_output_use": (loaded(end=", implicit $vgpr4"), loaded(), "UNSUPPORTED", "COPY with an extra operand VGPR4"),
+    "copy_output_define": (loaded(end=", implicit-def $vgpr4"), loaded(source="%y"), "UNSUPPORTED", "COPY with an extra operand VGPR4"),
+    **dict(extras()),
+    # The reason does not depend on another limit: $vgpr0 is a second view of an input.
+    "copy_views": (views(), views(extra=""), "UNSUPPORTED", "COPY with an extra operand VGPR2_VGPR3"),
+    "copy_views_plain": (views(extra=""), views("", "%y"), "UNSUPPORTED", "unbound input or overlapping views of an input"),
     # A loop is not in this model.
     "loop": (loop(["%s:_(s64) = G_ADD %r, %y"]), loop(["%s:_(s64) = G_ADD %y, %r"]), "UNSUPPORTED", ""),
 }

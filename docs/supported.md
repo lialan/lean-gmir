@@ -1883,6 +1883,8 @@ blocks, registers and the denormal mode:
   With another operation, the result is `UNSUPPORTED`, and the reason is usually `requires single-block effect-free SSA`. For
   example, the legalizer makes a `G_UMULH` from a `G_MUL` with 64 bits.
 - The condition of `G_BRCOND` has one bit.
+- A `COPY` has one destination and one source. With an extra operand, for example `COPY %a, implicit $exec_lo`, the result is
+  `UNSUPPORTED`. This limit also applies to the functions of the section above.
 - The function ends with `S_ENDPGM`, `SI_RETURN` or `S_SETPC_B64`, or at the end of the last block.
 
 ### Fast-math flags

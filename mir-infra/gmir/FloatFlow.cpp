@@ -163,6 +163,22 @@ public:
 };
 } // namespace
 
+// lower() reads one register and writes one register. With one more operand,
+// for example `COPY %a, implicit $vgpr3`, it cannot know which register is the
+// source. Return the reason, or an empty string for a COPY of two operands.
+static std::string extraCopyOperand(const O &MI) {
+  const auto &Ops = array(MI, "operands");
+  if (Ops.size() == 2 && llvm::none_of(Ops, [](const V &Arg) {
+        return flag(obj(Arg), "implicit");
+      }))
+    return {};
+  std::string Why = "COPY with an extra operand";
+  if (Ops.size() > 2)
+    if (auto Phys = obj(Ops.back()).getString("phys"))
+      Why += " " + Phys->str();
+  return Why;
+}
+
 bool Lowering::registers() {
   for (const auto &Item : array(G.facts, "vregs")) {
     const auto &R = obj(Item);
@@ -290,7 +306,9 @@ bool Lowering::classify() {
     }
     if (flag(MI, "load") || flag(MI, "store") || num(MI, "mmoCount"))
       return fail("unsupported access of " + N.op, I);
-    if (N.op == "COPY" && Ops.size() == 2) {
+    if (N.op == "COPY") {
+      if (auto Why = extraCopyOperand(MI); !Why.empty())
+        return fail(Why, I);
       if (auto Phys = obj(Ops[1]).getString("phys")) {
         auto Reg = reg(Ops[0]);
         // A later definition of a physical register would change the value.
@@ -981,6 +999,16 @@ V bindFloatFlow(const Graph &Old, const Graph &Now, bool &New,
   };
   if (!flag(Old.facts, "ssa"))
     return Gap("requires SSA");
+  // The search for the inputs reads only a COPY of two operands. So do this
+  // test before each limit of the inputs.
+  for (const auto *G : {&Old, &Now})
+    for (unsigned I = 0; I < G->nodes.size(); ++I)
+      if (G->nodes[I].op == "COPY")
+        if (auto Why = extraCopyOperand(G->mi(I)); !Why.empty()) {
+          New = G == &Now;
+          At = I;
+          return Gap(Why);
+        }
   // Both sides have the same physical inputs. A register has one view.
   std::map<std::string, unsigned> Ports;
   std::map<std::string, std::string> Views;
