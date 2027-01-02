@@ -28,6 +28,13 @@ inline bool isNEONPermutation(StringRef Op) {
          Op == "G_ZIP2" || Op == "G_UZP1" || Op == "G_UZP2" || Op == "G_TRN1" ||
          Op == "G_TRN2";
 }
+// True if operand \p K of \p MI is the condition or the target of a branch.
+// LLVM says that S_SETPC_B64 is a branch. Its first operand is the target, and
+// the other operands are outputs of the function, as for S_ENDPGM.
+inline bool isBranchOperand(const llvm::json::Object &MI, unsigned K) {
+  return MI.getBoolean("branch").value_or(false) &&
+         !(K && MI.getString("mnemonic") == "S_SETPC_B64");
+}
 inline bool isPlainLoad(StringRef Op) {
   return Op == "G_LOAD" || Op == "G_SEXTLOAD" || Op == "G_ZEXTLOAD";
 }

@@ -964,7 +964,8 @@ These limits also apply:
     that is not in the list, from `G_IMPLICIT_DEF`, also after `G_FREEZE`, or from a `G_PHI` if a branch uses such a value. The tool follows
     the value through the other registers. An example of the reason is `the uniform register SGPR0 gets a value that can be different in each
     lane: it depends on G_LOAD at MI #2`. After a branch on such a value, a write of a physical SGPR in another block than the first is
-    refused too. A load counts also if its address is uniform, because another agent can write between the accesses of two lanes. So some
+    refused too. The outputs of `S_SETPC_B64` are not a condition of a branch.
+    A load counts also if its address is uniform, because another agent can write between the accesses of two lanes. So some
     right functions are refused. The high bits of `G_ANYEXT` are not such a value. The IR translator makes `llvm.amdgcn.readfirstlane` before
     it writes a return value to an SGPR. This rule permits that form, but the function can still be `UNSUPPORTED` because of another limit.
     There is one difference to a function with banks. There, only the operations in the list above can write an SGPR. Here, each generic

@@ -30,7 +30,7 @@ def atomic(name, arguments, order="monotonic"):
     return f"%l:_(i32) = {name} %p(p1), {arguments} :: (load store {order} (i32), addrspace 1)"
 
 
-def blocks(source, value="%y", exits=(), end=TO_SGPR):
+def blocks(source, value="%y", exits=(), ends=(TO_SGPR,)):
     """A branch on %x. The result is a G_PHI, or each block writes the result register."""
     def side(add):
         start = ["bb.0:", "successors: %bb.1, %bb.2", source, Y, "%v:_(i32) = COPY $vgpr5", ONE,
@@ -38,7 +38,7 @@ def blocks(source, value="%y", exits=(), end=TO_SGPR):
         if exits:
             return [*start, "bb.1:", add, exits[0], "S_ENDPGM 0, implicit $sgpr4", "bb.2:", exits[1], "S_ENDPGM 0, implicit $sgpr4"]
         return [*start, "bb.1:", "successors: %bb.3", add, "G_BR %bb.3", "bb.2:", "successors: %bb.3", "G_BR %bb.3",
-                "bb.3:", "%r:_(i32) = G_PHI %k(i32), %bb.1, %y(i32), %bb.2", end]
+                "bb.3:", "%r:_(i32) = G_PHI %k(i32), %bb.1, %y(i32), %bb.2", *ends]
     return side(f"%k:_(i32) = G_ADD {value}, %one"), side(f"%k:_(i32) = G_ADD %one, {value}")
 
 
@@ -81,27 +81,41 @@ VARYING = {
 }
 # Each block writes the result register.
 EXITS = ("$sgpr4 = COPY %k(i32)", "$sgpr4 = COPY %y(i32)")
+# S_SETPC_B64 leaves the function. Its first operand is the target, and its other operands are outputs, not conditions.
+LEAVE = "S_SETPC_B64 undef $sgpr30_sgpr31, implicit $vgpr4, implicit $sgpr4"
+TARGET = ("$sgpr30_sgpr31 = COPY %t(i64)", "S_SETPC_B64 $sgpr30_sgpr31, implicit $vgpr4")
+VARYING |= {
+    "leave_value": (blocks(S, ends=(TO_VGPR, "$sgpr4 = COPY %v(i32)", LEAVE)), "SGPR4", "VGPR5"),
+    "leave_target": (blocks(S, ends=(TO_VGPR, "%t:_(i64) = G_MERGE_VALUES %v(i32), %y(i32)", *TARGET)), "SGPR30_SGPR31", "VGPR5"),
+}
+# The value of the register is equal in all lanes, but not each lane goes to the block that writes it.
+BRANCHES = {
+    "branch_exits": blocks(X, exits=EXITS),
+    "leave_branch": blocks(X, ends=(TO_VGPR, "$sgpr4 = COPY %y(i32)", LEAVE)),
+}
 # The value has one value for the wave, or the result is in a VGPR.
 RIGHT = {
     "uniform": pair(S.replace("%x", "%l"), Y),
     "uniform_phi": blocks(S),
     "uniform_exits": blocks(S, exits=EXITS),
     "vector_result": pair(P, Y, LOAD, ends=(TO_VGPR,)),
-    "vector_phi": blocks(X, end=TO_VGPR),
+    "vector_phi": blocks(X, ends=(TO_VGPR,)),
     # A function with banks refuses this operation with an SGPR result.
     "uniform_rotate": pair(Y, S, "%l:_(i32) = G_ROTL %x, %y(i32)"),
     "undefined_vector_result": pair(Y, "%l:_(i32) = G_IMPLICIT_DEF", ends=(TO_VGPR,)),
     "undefined_freeze_vector_result": frozen("%f:_(i32) = G_FREEZE %u", "%r:_(i32) = G_XOR %f, %f", end=TO_VGPR),
+    "leave_uniform": blocks(S, ends=(TO_VGPR, "$sgpr4 = COPY %y(i32)", LEAVE)),
+    "leave_uniform_target": blocks(S, ends=(TO_VGPR, "%t:_(i64) = G_MERGE_VALUES %x(i32), %y(i32)", *TARGET)),
     "two_results": pair(P, Y, LOAD, ends=(TO_VGPR, "$sgpr4 = COPY %y(i32)")),
 }
-CASES = {name: case for name, (case, _, _) in VARYING.items()} | {"branch_exits": blocks(X, exits=EXITS)} | RIGHT
+CASES = {name: case for name, (case, _, _) in VARYING.items()} | BRANCHES | RIGHT
 
 
 def function(name, lines):
     live = sorted(set(re.findall(r"COPY (\$\w+)", " ".join(lines))))
     if not lines[0].startswith("bb."):
         lines = ["bb.0:", *lines]
-    if not any(line.startswith("S_ENDPGM") for line in lines):
+    if not any(line.startswith(("S_ENDPGM", "S_SETPC_B64")) for line in lines):
         lines = [*lines, "S_ENDPGM 0" + "".join(f", implicit {line.split()[0]}" for line in lines if line.startswith("$"))]
     at = 2 if lines[1].startswith("successors") else 1
     lines = [*lines[:at], "liveins: " + ", ".join(live), *lines[at:]]

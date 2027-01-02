@@ -2285,7 +2285,8 @@ findSpaceError(const O &Facts) {
 // - G_IMPLICIT_DEF, if the register does not have the bank SGPR: each lane can
 //   have another undefined value, also after G_FREEZE. An operand with the flag
 //   undef is the same. LLVM permits this flag only on a register with a class,
-// - G_PHI, if a branch of the function can be different in two lanes.
+// - G_PHI, if a branch of the function can be different in two lanes. The
+//   condition or the target of the branch decides this (isBranchOperand).
 // The IR translator obeys the rule: it makes llvm.amdgcn.readfirstlane before
 // it writes a return value to an SGPR. Return the first write that does not
 // obey it. After a branch that can be different in two lanes, each write of an
@@ -2295,10 +2296,12 @@ findUniformWrite(const O &Facts, const std::map<int64_t, std::string> &Banks) {
   const auto &Rows = array(Facts, "mi");
   std::map<int64_t, std::string> Varying;
   std::string Branch;
-  auto FromOperands = [&](unsigned I, const O &MI) -> std::string {
-    for (const auto &Arg : array(MI, "operands")) {
+  auto FromOperands = [&](unsigned I, const O &MI,
+                          bool OnlyBranch = false) -> std::string {
+    for (auto [K, Arg] : llvm::enumerate(array(MI, "operands"))) {
       const auto &Op = obj(Arg);
-      if (!Op.get("def") || flag(Op, "def"))
+      if (!Op.get("def") || flag(Op, "def") ||
+          (OnlyBranch && !isBranchOperand(MI, K)))
         continue;
       if (auto Reg = Op.getInteger("vreg")) {
         if (Op.getBoolean("undef").value_or(false) &&
@@ -2333,8 +2336,8 @@ findUniformWrite(const O &Facts, const std::map<int64_t, std::string> &Banks) {
       const auto &MI = obj(Row);
       if (flag(MI, "debug"))
         continue;
-      if (flag(MI, "branch") && Branch.empty()) {
-        Branch = FromOperands(I, MI);
+      if (Branch.empty()) {
+        Branch = FromOperands(I, MI, /*OnlyBranch=*/true);
         Changed |= !Branch.empty();
       }
       auto Source = FromResult(I, MI);
