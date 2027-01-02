@@ -30,7 +30,9 @@ struct Session {
     Strings Expected;
     std::string Input;
     O Common;
-    std::optional<std::string> IRPass;
+    // The passes of the runs, and if one of them comes from --pass.
+    std::set<std::string> Passes;
+    bool Requested = false;
     // Old evidence of --run does not have the command in the list. It looks
     // like a list from which runs were removed, so the text names both.
     auto CheckList = [](bool Valid) {
@@ -65,13 +67,19 @@ struct Session {
         CheckList(Text == Input && Run == Expected.front());
         Expected.erase(Expected.begin());
       }
-      // The RUN line has the pass of a MIR input. Other fields come from the
-      // options of the command.
-      if (!MIR) {
-        auto Pass = str(Child, "pass");
-        require(!IRPass || *IRPass == Pass, "mixed passes in a list");
-        IRPass = std::move(Pass);
-      }
+      // The RUN line of a MIR input can have the pass. Otherwise it comes from
+      // --pass. That option is for all runs, so a RUN line with another pass
+      // is an error in the first run too.
+      std::string LinePass;
+      auto Pass = str(Child, "pass");
+      if (MIR && inferPipeline(Run, LinePass).empty())
+        require(Pass == LinePass, "the RUN line of a run has another pass");
+      else
+        Requested = true;
+      Passes.insert(std::move(Pass));
+      require(!Requested || Passes.size() == 1, "mixed passes in a list");
+      // The content of the input decides `file`, see capture(). Each other
+      // field comes from the options of the command.
       for (StringRef Key : {"run", "pass", "file"})
         Child.erase(Key);
       if (!I)

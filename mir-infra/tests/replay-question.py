@@ -5,7 +5,8 @@ without a verdict, and can remove one direction. The replay accepts such evidenc
 rows here state this present behavior, and that the output shows the change.
 
 The evidence of `gmir pass` has the RUN lines of its input files. So replay makes the list of runs again, and a deleted, copied or
-moved run is an error. With `--run`, the request has the command, and the output has the RUN lines that the evidence does not cover."""
+moved run is an error. So is a run with another pass. With `--run`, the request has the command, and the output has the RUN lines that
+the evidence does not cover."""
 import hashlib
 import json
 import os
@@ -28,6 +29,27 @@ LINES = [f"llc -mtriple=amdgcn-amd-amdhsa -mcpu={cpu} -run-pass=legalizer -o - %
 IR_LINE = "llc -mtriple=aarch64 -global-isel"
 # The two runs of a file with other texts before `RUN:`. The second line is joined as lit joins it.
 FORM_RUNS = [IR_LINE + " -O0 %s -o -", IR_LINE + " -O1    %s -o -"]
+# These RUN lines have no pass, so it comes from --pass. The legalizer packs two values into a scalar for the second target. If one value
+# is poison, both are then poison.
+PASSES, passes, EARLIER = Path("question-passes.mir"), Path("question-passes"), "amdgpu-prelegalizer-combiner"
+PASS_LINES = ["llc -mtriple=amdgpu9.00-amd-amdhsa -O0 %s -o -", "llc -mtriple=amdgpu6.00-mesa-mesa3d -O0 %s -o -"]
+earlier = [Path(f"question-earlier-{index}") for index in range(2)]
+PACK = """---
+name: pack
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0, $vgpr1
+    %0:_(s32) = COPY $vgpr0
+    %1:_(s32) = COPY $vgpr1
+    %2:_(s32) = nuw G_ADD %0, %1
+    %3:_(s16) = G_TRUNC %2(s32)
+    %4:_(s16) = G_TRUNC %1(s32)
+    %5:_(<2 x s16>) = G_BUILD_VECTOR %3(s16), %4(s16)
+    $vgpr0 = COPY %5(<2 x s16>)
+    S_ENDPGM 0, implicit $vgpr0
+...
+"""
 # The old and the new operation. The words are for the directions from old to new and from new to old.
 CASES = {
     "exchanged": ("G_ADD %0, %1", "G_ADD %1, %0", "PROVED", "PROVED"),
@@ -66,8 +88,9 @@ def recount(report, counts):
     summary.pop("errors", None)
     if "TIMEOUT" in counts:
         summary["timeout"] = counts["TIMEOUT"]
+    summary["skipped"] = counts.get("NO_GMIR_CHANGE", 0)
     summary["discovered"] = sum(counts.values())
-    summary["attempted"] = summary["discovered"] - counts.get("UNSUPPORTED", 0)
+    summary["attempted"] = summary["discovered"] - summary["skipped"] - counts.get("UNSUPPORTED", 0)
     summary["verdict"] = "REFUTED" if "REFUTED" in counts else "PARTIAL" if len(counts) > 1 else next(iter(counts))
 
 
@@ -160,6 +183,20 @@ def hide_run_error(part, report):
     recount(report, dict(UNKNOWN=1))
 
 
+def other_pass(index, source):
+    """Replace this run of a list by the evidence of one run with another pass."""
+    def edit(part, report):
+        if part.name != f"run-{index}":
+            return
+        # A run that comes after the first proof has the library check of the list.
+        checks = {key: report[key] for key in ("libraryChecks", "storedChecks") if key in report} if index else dict(libraryChecks=0)
+        shutil.rmtree(part)
+        shutil.copytree(source, part)
+        report.clear()
+        report.update(json.loads((part / "report.json").read_text()) | checks)
+    return edit
+
+
 def add_run_line(part, report):
     """Add a RUN line to the saved input file."""
     source = part / "input.mir"
@@ -241,6 +278,11 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     FORMS.write_text(f";; RUN: {FORM_RUNS[0]}\n; // RUN: {IR_LINE} -O1 \\\n; text\n; text RUN:   %s -o -\n"
                      f";; RUN: not {IR_LINE} %s\n; RUN: %{{run}} %s\n" + body)
     assert run(0, "pass", FORMS, "--pass", "legalizer", "--output", forms)["counts"] == dict(PROVED=2)
+    PASSES.write_text("".join(f"# RUN: {line}\n" for line in PASS_LINES) + PACK)
+    assert run(4, "pass", PASSES, "--pass", "legalizer", "--output", passes)["counts"] == dict(PROVED=1, REFUTED=1)
+    for line, directory in zip(PASS_LINES, earlier):
+        report = run(0, "pass", PASSES, "--pass", EARLIER, "--run", line, "--output", directory)
+        assert report["counts"] == dict(NO_GMIR_CHANGE=1), report["counts"]
     # The tool does not expand a substitution. It names the line, and it gives no result for the other one.
     SUBSTITUTION.write_text(f"; RUN: {FORM_RUNS[0]}\n; DEFINE: %{{opts}} = -O1\n;; RUN: {IR_LINE} %{{opts}} %s -o -\n" + body)
     error = run(2, "pass", SUBSTITUTION, "--pass", "legalizer", "--output", "question-substitution")
@@ -300,6 +342,14 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     assert again in answer(run_list(forms, "removed-line", [0, 1], edit=remove_run_line), code=2)
     missing = answer(forms / "run-1")["question"]["runsNotInEvidence"]
     assert [entry["run"] for entry in missing] == FORM_RUNS[:1], missing
+    assert [entry["pass"] for entry in answer(passes)["question"]["runs"]] == ["legalizer"] * 2
+    # The pass is a part of the question. Each of these copies has the evidence of another pass for one RUN line.
+    for name, kept, index, request in (("other-pass", [0, 1], 1, {}), ("passes-exchanged", [0, 1], 0, {}),
+                                       ("selected-pass", [1, 1], 1, dict(run=PASS_LINES[1]))):
+        error = answer(run_list(passes, name, kept, request, edit=other_pass(index, earlier[kept[index]])), code=2)
+        assert "mixed passes in a list" in error, (name, error)
+    error = answer(run_list(listed, "line-pass", [0, 1, 2], child={"pass": EARLIER}), code=2)
+    assert "the RUN line of a run has another pass" in error, error
     answer(failed_runs, code=2)
     output = answer(run_list(failed_runs, "error", [0, 1, 2], edit=hide_run_error))
     assert (output["counts"], output["checked"]["total"], output["notChecked"]["total"]) == (dict(UNKNOWN=3), 0, 3), output

@@ -865,8 +865,9 @@ The content of an input file decides if the tool reads it as MIR or as LLVM IR. 
 
 Each GlobalISel `RUN` line selects one configuration. Without `RUN` lines,
 a `.ll` file supplies its target triple in the IR. Use `--run "llc ..."`
-to give one command. A `.mir` input names its
-pipeline with `-run-pass` in the command and takes no `--pass`. If a run changes no function,
+to give one command. A `.mir` input usually names its
+pipeline with `-run-pass` in the command. If a command has no `-run-pass`, give the pass with `--pass`. That
+option is for all runs, so a command with another `-run-pass` is then an error. If a run changes no function,
 the verdict is `EMPTY`.
 
 `gmir pass` cannot use a different `llc`. To check your own compiler, use

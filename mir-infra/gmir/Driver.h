@@ -106,6 +106,8 @@ std::string stepLimit(StringRef Step, unsigned Seconds);
 /// End a replay for a cause that says nothing about the evidence.
 [[noreturn]] void stopReplay(StringRef Cause);
 O parseRunText(StringRef Mode, StringRef Text);
+/// The pass in the RUN line of a MIR input, or an error.
+StringRef inferPipeline(StringRef Command, std::string &Pass);
 Strings commands(StringRef Text, unsigned *RunCount = nullptr,
                  bool AllowSed = false);
 bool hasIRTarget(StringRef Text);

@@ -556,7 +556,7 @@ static void checkOfflineLog(const OfflineInput &Input,
             "snapshot differs from its dump frame");
   }
 }
-static StringRef inferPipeline(StringRef Command, std::string &Pass) {
+StringRef inferPipeline(StringRef Command, std::string &Pass) {
   SmallVector<StringRef> Parts;
   SplitString(Command.split('|').first.trim(), Parts, " \t");
   for (unsigned I = 1; I < Parts.size(); ++I) {

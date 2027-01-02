@@ -533,6 +533,8 @@ Replay does not accept these changes:
 - A function that is removed from the results of its file.
 - A run of `gmir pass`, `gmir review` or `gmir verify --mir-checks` that is deleted, copied or moved in the list of runs. Replay
   makes this list again from the `RUN` lines of the saved files. All runs of a list must also have the same options.
+- A run of `gmir pass` in such a list that is replaced by a run with another pass. Each run has the pass of its `RUN` line. If a
+  `RUN` line has no `-run-pass`, or an input is LLVM IR, all runs have the same pass, because `--pass` gives it.
 
 So a replay does not prove these two things:
 
