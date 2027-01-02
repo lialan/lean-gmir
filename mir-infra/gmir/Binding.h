@@ -310,6 +310,8 @@ bool preservesIEEE(const O &Facts, unsigned Width);
 // The object condition of `inbounds`, as an operation without a known meaning.
 // No opcode of LLVM has a period in its name.
 constexpr llvm::StringLiteral InBoundsCheck = "G_PTR_ADD.inbounds";
+// The name of an unknown value that an atomic operation reads, see Expand.cpp.
+constexpr llvm::StringLiteral MemoryValue = "memory value";
 // The pair without `nusw` and `inbounds`, if a function has one of these flags
 // and the expansion keeps their complete meaning.
 std::optional<ExpandedPair> expandPointerFlags(const Pair &P,

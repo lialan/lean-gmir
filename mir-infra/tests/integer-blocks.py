@@ -97,6 +97,13 @@ def views(extra=", implicit $vgpr2_vgpr3", source="%x"):
     return lines
 
 
+def moved(flags=""):
+    """One block with a load 4 bytes after a pointer and a floating-point operation."""
+    return ["bb.0:", "liveins: $vgpr2_vgpr3, $vgpr4", "%p:_(p1) = COPY $vgpr2_vgpr3", FLOAT[0], "%n:_(s64) = G_CONSTANT i64 4",
+            f"%q:_(p1) = {flags}G_PTR_ADD %p, %n(s64)", "%v:_(f32) = G_LOAD %q(p1) :: (load (f32), addrspace 1)",
+            "%a:_(f32) = G_FADD %v, %f", "$vgpr0 = COPY %a(f32)", "S_ENDPGM 0, implicit $vgpr0"]
+
+
 # The source of a COPY, its extra operand and the register in the reason. This register is not the source.
 EXTRA = {
     "use": ("%x", ", implicit $vgpr2_vgpr3", "VGPR2_VGPR3"),
@@ -187,6 +194,9 @@ CASES = {
     # The reason does not depend on another limit: $vgpr0 is a second view of an input.
     "copy_views": (views(), views(extra=""), "UNSUPPORTED", "COPY with an extra operand VGPR2_VGPR3"),
     "copy_views_plain": (views(extra=""), views("", "%y"), "UNSUPPORTED", "unbound input or overlapping views of an input"),
+    # This model has no object of a pointer.
+    "object": (moved(), moved("inbounds "), "UNSUPPORTED", "unsupported G_PTR_ADD: instruction flags"),
+    "object_back": (moved("inbounds "), moved(), "UNSUPPORTED", "unsupported G_PTR_ADD: instruction flags"),
     # A loop is not in this model.
     "loop": (loop(["%s:_(s64) = G_ADD %r, %y"]), loop(["%s:_(s64) = G_ADD %y, %r"]), "UNSUPPORTED", ""),
 }

@@ -1153,9 +1153,9 @@ struct Expander {
   // An entry value that no instruction defines. The claim holds for each value.
   unsigned any(unsigned Reg) {
     unsigned Width = bits(type(Reg)), Fresh = clone(Reg);
-    emit(TargetOpcode::COPY, "memory value", 0, Fresh, {});
+    emit(TargetOpcode::COPY, MemoryValue, 0, Fresh, {});
     (*Rows.back().getAsObject())["opaque"] = A{O{{"event", false},
-                                                 {"name", "memory value"},
+                                                 {"name", MemoryValue},
                                                  {"slot", Slots.size()},
                                                  {"args", A{}},
                                                  {"dsts", A{V(A{Fresh, 0})}},

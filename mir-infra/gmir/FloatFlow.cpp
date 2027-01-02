@@ -616,8 +616,12 @@ bool Lowering::lower(const Part &P, A Observations, StringRef Tag, O &Result) {
     return fail(Why, Row ? Origin[*Row] : std::nullopt);
   // Give the inputs and the results the registers of the function.
   std::map<unsigned, unsigned> Rename;
-  for (const auto &[Name, K] : Ports)
-    Rename[FirstEntry + K] = Sources.at(Name);
+  for (const auto &[Name, K] : Ports) {
+    auto It = Sources.find(Name);
+    if (It == Sources.end())
+      return fail("an input that no instruction of the part reads");
+    Rename[FirstEntry + K] = It->second;
+  }
   unsigned Slot = FirstEntry + 257;
   for (const auto &[Reg, To] : Results)
     for (unsigned Lane = 0; Lane < Shapes.at(Reg).Count; ++Lane)
@@ -1009,6 +1013,16 @@ V bindFloatFlow(const Graph &Old, const Graph &Now, bool &New,
           At = I;
           return Gap(Why);
         }
+  // Expand.cpp gives the result of an atomic operation a slot, an entry value
+  // of both sides. A part of a block has no slots. Test both sides first,
+  // because the other side also has the list of the slots.
+  for (const auto *G : {&Old, &Now})
+    for (unsigned I = 0; I < G->nodes.size(); ++I)
+      if (G->mi(I).get("opaque") && G->nodes[I].op == MemoryValue) {
+        New = G == &Now;
+        At = I;
+        return Gap("an atomic access next to a floating-point operation");
+      }
   // Both sides have the same physical inputs. A register has one view.
   std::map<std::string, unsigned> Ports;
   std::map<std::string, std::string> Views;

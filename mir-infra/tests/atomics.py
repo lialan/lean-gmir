@@ -298,6 +298,17 @@ REFUSED = {
                       detail="G_ATOMICRMW_ADD: a use of the undefined high bits of the result"),
 }
 
+# Only one side has the atomic operation, next to a floating-point operation. The model with memory and floating point has no atomic access.
+SUM = "%a:_(f32) = G_FADD %f, %f"
+PRODUCT = ["%m:_(f32) = contract G_FMUL %f, %f", "%a:_(f32) = contract G_FADD %m, %f"]
+for op in (*INTEGER, *FLOAT, "CMPXCHG"):
+    access = cmpxchg() if op == "CMPXCHG" else update(op, "f", "f32") if op in FLOAT else update(op)
+    for context, lines in (("sum", [SUM]), ("licence", PRODUCT)):
+        # A cmpxchg has a memory access of another form in the model, and another reason.
+        reason = "unsupported memory access" if op == "CMPXCHG" else "an atomic access next to a floating-point operation"
+        REFUSED[f"added_{op}_{context}"] = pair(lines, [access, *lines], ["a:f32"], "UNSUPPORTED", reason)
+        REFUSED[f"removed_{op}_{context}"] = pair([access, *lines], lines, ["a:f32"], "UNSUPPORTED", reason)
+
 SETS = (("equal", EQUAL, 0), ("aarch64", ARM, 4, "--forward"), ("wrong", WRONG, 4, "--forward"), ("open", OPEN, 5, "--forward"),
         ("refused", REFUSED, 3, "--forward"))
 if sys.argv[1] == "prove":

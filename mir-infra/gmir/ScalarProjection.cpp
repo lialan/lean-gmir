@@ -577,7 +577,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
       for (const auto &Item : *Operations) {
         const auto &Op = obj(Item);
         if (Banked || HasVCC) {
-          bool Memory = str(Op, "name") == "memory value";
+          bool Memory = str(Op, "name") == MemoryValue;
           auto IsScalar = [&](const V &Lane) { return InBank(Lane, "SGPR"); };
           auto HasBank = [&](const V &Lane) {
             return IsScalar(Lane) || InBank(Lane, "VGPR");

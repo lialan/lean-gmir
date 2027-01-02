@@ -1931,7 +1931,12 @@ static bool stateObject(O &Binding, const ExpandedPair &Expanded) {
   std::optional<unsigned> Root, Width;
   for (unsigned Side : {0u, 1u}) {
     const auto &Rows = (*Expanded.Object)[Side];
-    const auto &Insts = array(obj(array(Binding, "effects")[Side]), "insts");
+    // The model with memory and floating-point operations has parts of blocks
+    // in place of one program, and no object.
+    const auto *Code = obj(array(Binding, "effects")[Side]).getArray("insts");
+    if (!Code)
+      return false;
+    const A &Insts = *Code;
     auto Find = [&](unsigned Row) -> const A * {
       const A *Found = nullptr;
       for (const auto &Inst : Insts)
