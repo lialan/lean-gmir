@@ -93,8 +93,8 @@
     <p class="lead" lang="en">The tools are on the <code>main</code> branch. The <a href="https://github.com/lialan/lean-gmir/blob/main/docs/install.md">installation guide</a> has the full requirements. The page <a href="https://github.com/lialan/lean-gmir/blob/main/docs/supported.md">What lean-gmir supports</a> lists the limits.</p>
     <p class="lead" lang="zh">工具位于 <code>main</code> 分支。完整要求见<a href="https://github.com/lialan/lean-gmir/blob/main/docs/install.md">安装指南</a>，支持范围见 <a href="https://github.com/lialan/lean-gmir/blob/main/docs/supported.md">What lean-gmir supports</a>（英文）。</p>
     <h2><span lang="en">Start with C++ and LLVM</span><span lang="zh">先构建 C++ 和 LLVM</span></h2>
-    <p lang="en">Use a POSIX shell with Git, a C++17 compiler, CMake, Ninja, patch, shasum and Python 3 for LLVM’s build. Use a fresh checkout. The script builds static LLVM libraries and tools under <code>.build</code>.</p>
-    <p lang="zh">在 POSIX shell 中准备 Git、C++17 编译器、CMake、Ninja、patch、shasum 和 LLVM 构建需要的 Python 3。使用全新的工作目录，脚本会在 <code>.build</code> 下构建 LLVM 静态库和工具。</p>
+    <p lang="en">Use a POSIX shell with Git, Clang with C++17 support, CMake, Ninja, patch, shasum and Python 3 for LLVM’s build. Use a fresh checkout. The script builds static LLVM libraries and tools under <code>.build</code>.</p>
+    <p lang="zh">在 POSIX shell 中准备 Git、支持 C++17 的 Clang、CMake、Ninja、patch、shasum 和 LLVM 构建需要的 Python 3。使用全新的工作目录，脚本会在 <code>.build</code> 下构建 LLVM 静态库和工具。</p>
     <pre><code>git clone --depth 1 --branch main https://github.com/lialan/lean-gmir.git
 cd lean-gmir</code></pre>
     <p lang="en">Point <code>MIR_LLVM_REPO</code> at a bare llvm-project repository containing <a href="https://github.com/llvm/llvm-project/commit/37a1706d0eac1774701a0a44d9fb4fa542f56fde">37a1706d</a>. To fetch just that revision, run the following once.</p>

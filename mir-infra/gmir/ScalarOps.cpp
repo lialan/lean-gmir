@@ -262,9 +262,9 @@ findUnmodeledFlag(const O &Facts, const O &Binding, bool New) {
                                              : nullptr;
       const auto *Side = Sides ? (*Sides)[New].getAsObject() : nullptr;
       const auto *Insts = Side ? Side->getArray("insts") : nullptr;
-      if (Insts && llvm::any_of(*Insts, [&](const V &Step) {
+      if (Insts && llvm::any_of(*Insts, [Index = I](const V &Step) {
             const auto &Inst = arr(Step);
-            return Inst[0] == I && Inst[3] == "G_OR!nnan!disjoint";
+            return Inst[0] == Index && Inst[3] == "G_OR!nnan!disjoint";
           }))
         continue;
     }

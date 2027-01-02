@@ -21,7 +21,7 @@ compiled Lean library. You do not build LLVM. Install these programs first:
   runs the SAT solver `cadical` of that toolchain.
 - Python 3 as `python3`, only the standard library. The releases are checked
   with Python 3.13.
-- The system libraries `liblzma5` and `libstdc++6` (GCC 12 or later). Ubuntu
+- The system libraries `liblzma5` and `libstdc++6` (version 12 or later). Ubuntu
   22.04 and Debian 12 have suitable versions.
 
 Set `version` to a version from the releases page.
@@ -74,7 +74,7 @@ CLI and a nested sandbox. Use the package or a source build for that.
 You need Git, [elan](https://github.com/leanprover/elan#installation) and
 Python 3.13 as `python3`. Elan downloads the pinned Lean toolchain on first
 use. The toolchain includes the SAT solver `cadical`, so you do not install a
-solver. The C++ driver also needs a C++17 compiler, CMake, Ninja,
+solver. The C++ driver also needs Clang with C++17 support, CMake, Ninja,
 patch and shasum. The first build compiles LLVM.
 
 ```sh
@@ -91,10 +91,11 @@ git --git-dir="$MIR_LLVM_REPO" fetch --depth=1 https://github.com/llvm/llvm-proj
 JOBS=2 sh mir-infra/bootstrap.sh
 ```
 
-`JOBS` is the number of parallel compiler processes. If the `bin` directory
-of a Lean toolchain is on your path, name the system compiler, for example
-with `export CC=/usr/bin/clang CXX=/usr/bin/clang++`. That directory has a
-`clang` without the C headers.
+`JOBS` is the number of parallel compiler processes. The first build uses
+`clang` and `clang++` from your path. If Lean's `clang` comes first, it lacks
+the system C headers. Run `export CC=/usr/bin/clang CXX=/usr/bin/clang++`
+before bootstrapping to select the system Clang. Later builds reuse the
+compilers recorded by CMake.
 
 Run `gmir verify --help` to check the installation. Keep using the same
 shell so that `gmir` stays on your path. For an existing static LLVM

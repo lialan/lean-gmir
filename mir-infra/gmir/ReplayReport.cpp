@@ -200,21 +200,14 @@ struct ReplayReport {
     Answer["checked"] = std::move(Checked);
     Answer["notChecked"] = std::move(NotChecked);
     Answer["question"] = question();
-    // OStream::attribute and the other functions that take a block are inline.
-    // If this file instantiates one, the linker can take its closure from here
-    // and the rest from LLVM. GCC and Clang store the captures of a closure in
-    // different orders, so that mix of compilers exchanges two pointers.
     json::OStream J(outs());
-    J.objectBegin();
-    for (const auto *Key :
-         {"libraryChecks", "status", "storedChecks", "summary", "counts",
-          "checked", "notChecked", "question"})
-      if (const auto *Value = Answer.get(Key)) {
-        J.attributeBegin(Key);
-        J.value(*Value);
-        J.attributeEnd();
-      }
-    J.objectEnd();
+    J.object([&] {
+      for (const auto *Key :
+           {"libraryChecks", "status", "storedChecks", "summary", "counts",
+            "checked", "notChecked", "question"})
+        if (const auto *Value = Answer.get(Key))
+          J.attribute(Key, *Value);
+    });
     outs() << '\n';
   }
 };

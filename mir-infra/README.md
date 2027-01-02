@@ -9,7 +9,7 @@ gives the meaning of each verdict and the limits of the adapter.
 
 Set `MIR_LLVM_REPO` to the path of a local
 bare llvm-project repository containing commit
-`37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The build needs a C++17 compiler,
+`37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The build needs Clang with C++17 support,
 Git, patch, shasum, CMake and Ninja on Linux or macOS. LLVM's own build
 uses Python. Run from the project root.
 
@@ -25,7 +25,9 @@ export PATH="$PWD/.build/mir:$PATH"
 The bootstrap extracts upstream sources under `.build/llvm/src`, builds
 static LLVM libraries, llc and FileCheck under `.build/llvm/out`, and runs
 `build.sh`. For an existing matching static Ninja build in this layout,
-use `LLVM_ROOT=/path/to/tree sh mir-infra/build.sh`. The build checks the
+use `LLVM_ROOT=/path/to/tree sh mir-infra/build.sh`. The driver uses the
+Clang C++ compiler from LLVM's CMake cache. To select a specific Clang
+version, set `CC` and `CXX` before the first bootstrap. The build checks the
 four hook files against the pin, patches private copies, and relinks the
 driver. Use a clean build directory when changing compiler, LLVM tree, or
 ABI. The relink recipe consumes the pinned Ninja link command. It has
@@ -303,7 +305,7 @@ to an existing matching llc containing them.
 llvm=$PWD/.build/llvm
 pin=$(cat "$llvm/source-pin")
 ninja -C "$llvm/out" split-file
-cmake -G Ninja -S "$llvm/src/llvm" -B "$llvm/extra" \
+CC=${CC:-clang} CXX=${CXX:-clang++} cmake -G Ninja -S "$llvm/src/llvm" -B "$llvm/extra" \
   -DCMAKE_BUILD_TYPE=Release '-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG' \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
   -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_ZLIB=OFF \

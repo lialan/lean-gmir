@@ -12,6 +12,10 @@ pin=$(python3 -I -S support/llvm_pin.py)
 cache=${GMIR_CACHE:-$HOME/.cache/lean-gmir}
 repo=${MIR_LLVM_REPO:-$cache/llvm.git}
 root=$PWD/../.build/llvm
+. ./clang.sh
+CC=$(clang_compiler "$root/out" C "${CC:-}" clang)
+CXX=$(clang_compiler "$root/out" CXX "${CXX:-}" clang++)
+export CC CXX
 mkdir -p "$root"
 if [ ! -f "$root/source-pin" ]; then
   if [ -e "$root/src" ]; then

@@ -13,7 +13,8 @@ src=$root/src/llvm
 build=${MIR_BUILD:-$here/../.build/mir}
 mkdir -p "$build"
 build=$(cd "$build" && pwd)
-cxx=${CXX:-/usr/bin/c++}
+. ./clang.sh
+cxx=$(clang_compiler "$out" CXX "${CXX:-}" clang++)
 compile() { cxx_command command "$@"; }
 cxx_command() {
   action=$1
