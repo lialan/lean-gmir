@@ -493,14 +493,23 @@ directory can thus change the question, and can remove an answer. Replay accepts
 - A `TOOL_ERROR` row becomes `UNKNOWN`, with the model of the function from another run.
 - The request of a comparison in both directions becomes a request for one direction, and the results of the other
   direction are deleted. A function that is `PROVED` from old to new and `REFUTED` from new to old is then `PROVED`.
+- A run of `gmir pass` for one `RUN` line of a file becomes the complete evidence. The evidence is then the same as the one of
+  `gmir pass` with `--run`. The same change is possible for several runs, if the list of runs gets the command of `--run`.
+- An input file is removed with all its results. The evidence is then the same as the one of a command without this file.
 
-Replay does not accept an `UNSUPPORTED` row for a function that has a model, because it makes the model again. It also
-does not accept a verdict without a claim that Lean accepts.
+Replay does not accept these changes:
+
+- An `UNSUPPORTED` row for a function that has a model, because replay makes the model again.
+- A verdict without a claim that Lean accepts.
+- A function that is removed from the results of its file.
+- A run of `gmir pass`, `gmir review` or `gmir verify --mir-checks` that is deleted, copied or moved in the list of runs. Replay
+  makes this list again from the `RUN` lines of the saved files. All runs of a list must also have the same options.
 
 So a replay does not prove these two things:
 
 - **That the question is your question.** The field `question` of the output has the command, the direction, the pass, the target and the
-  SHA-256 digests of the input files. Compare them with your request and with your files, for example with `sha256sum`.
+  SHA-256 digests of the input files. Compare them with your request and with your files, for example with `sha256sum`. For `gmir pass`,
+  `question.runsNotInEvidence` has the `RUN` lines of the saved files that the evidence does not cover.
 - **That a row without a verdict has no counterexample and no error.** The field `notChecked` has the number of these
   rows and their names.
 

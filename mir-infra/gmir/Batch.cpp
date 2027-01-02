@@ -19,6 +19,61 @@ struct Session {
   CommandChecks State;
   ModuleCache Modules;
   std::string Manifest;
+  // The command of --run for several inputs, or empty.
+  std::string SelectedRun;
+
+  // Make the list of runs again from the saved inputs. Without --run,
+  // `gmir pass` runs each RUN line of each input in order. The lists of other
+  // commands have their own checks, see run().
+  void checkRuns(const Options &Base, unsigned Count) {
+    std::string Mode;
+    Strings Expected;
+    std::string Input;
+    O Common;
+    std::optional<std::string> IRPass;
+    for (unsigned I = 0; I < Count; ++I) {
+      auto Dir = Base.out / ("run-" + std::to_string(I));
+      O Child = obj(load(Dir / "request.json"));
+      if (!I)
+        Mode = str(Child, "mode");
+      require(str(Child, "mode") == Mode, "mixed commands in a list");
+      if (Mode != "pass") {
+        require((Mode == "expectation" || Mode == "offline") &&
+                    SelectedRun.empty(),
+                "unexpected comparison in a list");
+        continue;
+      }
+      auto Run = str(Child, "run");
+      bool MIR = flag(Child, "file");
+      auto Text = readFile((Dir / (MIR ? "input.mir" : "input.ll")).native());
+      if (!SelectedRun.empty()) {
+        require(Run == SelectedRun, "RUN line replay mismatch");
+      } else {
+        // The first run of an input starts the list of its RUN lines.
+        if (Expected.empty()) {
+          Expected = commands(Text);
+          Input = Text;
+        }
+        require(Text == Input && Run == Expected.front(),
+                "RUN line replay mismatch");
+        Expected.erase(Expected.begin());
+      }
+      // The RUN line has the pass of a MIR input. Other fields come from the
+      // options of the command.
+      if (!MIR) {
+        auto Pass = str(Child, "pass");
+        require(!IRPass || *IRPass == Pass, "mixed passes in a list");
+        IRPass = std::move(Pass);
+      }
+      for (StringRef Key : {"run", "pass", "file"})
+        Child.erase(Key);
+      if (!I)
+        Common = std::move(Child);
+      else
+        require(Common == Child, "mixed proof modes in a list");
+    }
+    require(Expected.empty(), "missing run of a RUN line");
+  }
 
   int run(std::vector<unsigned> Numbers) {
     const Options Base = RequestOptions;
@@ -55,6 +110,11 @@ struct Session {
       else if (str(obj(Index), "format") == "RequestList/v1") {
         auto Count = num(obj(Index), "count");
         require(Count > 1 && Count <= 256, "batch length");
+        if (auto Run = obj(Index).getString("run")) {
+          require(!Run->empty(), "empty --run");
+          SelectedRun = Run->str();
+        }
+        checkRuns(Base, Count);
         Jobs.resize(Count, Base);
       } else
         Jobs.push_back(Base);
@@ -63,6 +123,7 @@ struct Session {
     } else if (Base.PR || Base.command == "review") {
       Pull = prepareComparison(Base, nullptr, Jobs);
     } else if (Base.command == "pass") {
+      SelectedRun = Base.run;
       for (auto &File : Base.sources) {
         auto Source = fs::absolute(File);
         Context.Fields["file"] = Source.string();
@@ -253,6 +314,9 @@ struct Session {
     } else {
       V Index = PR ? Pull
                    : V(O{{"format", "RequestList/v1"}, {"count", Jobs.size()}});
+      // The saved inputs cannot show that --run replaced their RUN lines.
+      if (!SelectedRun.empty())
+        (*Index.getAsObject())["run"] = SelectedRun;
       Files.artifact(Base, "request.json", bytes(Index) + "\n");
       O Counts;
       if (PR) {

@@ -26,6 +26,9 @@ struct ReplayReport {
   const Options &Base;
   O Counts, Checked;
   A Names, Runs;
+  // The runs of `gmir pass` for each saved input.
+  std::map<std::string, std::set<std::string>> RunsByInput;
+  std::map<std::string, Strings> LinesByInput;
   unsigned OpenRows = 0;
 
   static void increase(O &Numbers, StringRef Key, int64_t By = 1) {
@@ -83,6 +86,13 @@ struct ReplayReport {
         addDirection(Question, *Forward);
     for (StringRef Key : {"interface", "forward", "leanSeconds"})
       Question.erase(Key);
+    if (Question.getString("mode").value_or("") == "pass") {
+      const auto *Name = flag(Question, "file") ? "input.mir" : "input.ll";
+      auto Digest = str(Inputs, Name);
+      RunsByInput[Digest].insert(str(Question, "run"));
+      unsigned Count;
+      LinesByInput[Digest] = commands(readFile((Dir / Name).native()), &Count);
+    }
     Question["inputs"] = std::move(Inputs);
     if (auto It = State.Targets.find(Dir.native()); It != State.Targets.end()) {
       A Targets;
@@ -144,6 +154,18 @@ struct ReplayReport {
     if (Command == "expectation")
       Command = "verify";
     O Result{{"command", Command}};
+    // With --run, the evidence does not have each RUN line of an input. The
+    // requests of a PR and of a review have their own lists.
+    if (StringRef(Format).starts_with("RequestList/") ||
+        StringRef(Format).starts_with("CaptureRequest/")) {
+      A Missing;
+      for (const auto &[Input, Lines] : LinesByInput)
+        for (const auto &Line : Lines)
+          if (!RunsByInput[Input].count(Line))
+            Missing.push_back(O{{"input", Input}, {"run", Line}});
+      if (!Missing.empty())
+        Result["runsNotInEvidence"] = std::move(Missing);
+    }
     if (auto Equiv = Request.getBoolean("equiv"))
       addDirection(Result, !*Equiv);
     else if (Command == "validate")

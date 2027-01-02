@@ -71,8 +71,8 @@ class Directory(unittest.TestCase):
         shutil.rmtree(source)
         replay = gmir("replay", "--strict", "--evidence", out)
         self.assertEqual(replay.returncode, 0, replay.stderr)
-        self.assertEqual(json.loads(replay.stdout), dict(status="ACCEPTED", summary=report["summary"],
-                                                       libraryChecks=1))
+        answer = json.loads(replay.stdout)
+        self.assertEqual((answer["status"], answer["summary"], answer["libraryChecks"]), ("ACCEPTED", report["summary"], 1))
         rows = [r["functions"]["long_chain"] for r in report["runs"]]
         self.assertEqual([r["status"] for r in rows], ["PROVED", "REFUTED"])
         self.assertEqual([(r["captureSource"], r["pairCheck"]) for r in rows],

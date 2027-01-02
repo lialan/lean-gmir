@@ -1052,8 +1052,9 @@ must read them.
 | `notChecked.total` | The number of all other rows, for example `UNKNOWN`, `TIMEOUT` and `UNSUPPORTED`. For a PR or a review, it also has the tests and the functions without a comparison. |
 | `notChecked.names` | The names of these functions or files. The field is absent if there are more than 50 names. |
 | `question.command` | The command that makes this evidence: `diff`, `pass`, `offline`, `verify`, `validate` or `review` |
-| `question.request` | The request of the complete evidence. For rewrites and `gmir validate`, it has the SHA-256 digests of the files. For a PR, it has the commits. The field is absent if there is only one comparison. |
+| `question.request` | The request of the complete evidence. For rewrites and `gmir validate`, it has the SHA-256 digests of the files. For a PR, it has the commits. For several runs of `gmir pass` with `--run`, it has the command in `run`. The field is absent if there is only one comparison. |
 | `question.runs` | One object for each comparison of functions: the fields of its request and the fields below |
+| `question.runsNotInEvidence` | For `gmir pass`: the `RUN` lines with `llc` in a saved input file that no comparison in the evidence has. Each object has the SHA-256 digest of the file in `input` and the line in `run`. The field is absent if there are none. It is there after a command with `--run`. |
 | `direction` | `both` or `new_refines_old`: the directions that the request asks for. It is in `question` for rewrites and `gmir validate`, and in each object of `question.runs` for functions. |
 | `inputs` | In `question.runs`: the SHA-256 digests of the saved input files and of the file of `--interface`. For `gmir diff`, `input.mir` is a copy of the old file and `right.mir` is a copy of the new file. |
 | `targets` | In `question.runs`: each triple with its CPU. The field is absent with `--interface`, because an interface has no target. |
