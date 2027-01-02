@@ -28,7 +28,7 @@ static LLVM libraries, llc and FileCheck under `.build/llvm/out`, and runs
 use `LLVM_ROOT=/path/to/tree sh mir-infra/build.sh`. The driver uses the
 Clang C++ compiler from LLVM's CMake cache. To select a specific Clang
 version, set `CC` and `CXX` before the first bootstrap. The build checks the
-four hook files against the pin, patches private copies, and relinks the
+six LLVM source files against the pin, patches private copies, and relinks the
 driver. Use a clean build directory when changing compiler, LLVM tree, or
 ABI. The relink recipe consumes the pinned Ninja link command. It has
 not been ported to shared-library builds or Windows.
@@ -41,7 +41,20 @@ wait for the first build to finish. A standalone checkout keeps its local build.
 To reuse an existing bootstrap build in a fresh tree, run
 `LLVM_ROOT=/absolute/path/to/.build/llvm sh mir-infra/bootstrap.sh`.
 Bootstrap checks the shared build and leaves it unchanged. Use a fresh
-worktree to change the build settings. The tools in `.build/mir` stay private.
+worktree to change the build settings.
+
+Run `sh mir-infra/build.sh` again after editing the native sources.
+Ninja tracks the capture objects, tool objects, links and separate debug file.
+On Linux the build uses `ld.lld` when available and otherwise the system linker.
+Install `ccache` to reuse Clang objects across worktrees automatically.
+Keep the default relative build paths and share the same LLVM build for hits.
+
+The last link of each tool is kept in `$GMIR_CACHE/native`.
+Reuse requires matching objects, link inputs, toolchain and LLVM files.
+The build checks the cached files against their digests and installs private
+copies in `.build/mir`. Concurrent worktrees serialize each shared link.
+Use only a trusted local cache. Removing its `native` directory between builds
+leaves the installed tools intact.
 
 `lake build` uses Lake's local artifact cache and restores the files in
 `.lake/build`. Keep `LAKE_CACHE_DIR` and your checkouts on the same file system

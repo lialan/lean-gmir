@@ -84,9 +84,9 @@ lake build --no-build GMIR RegionCore AMDGCN gmir >/dev/null ||
 for tool in gmir-native mir mir-check mir-llc; do
   test -x "$mir/$tool" || fail "run sh mir-infra/build.sh first"
 done
-stale=$(find mir-infra/src mir-infra/gmir mir-infra/build.sh -type f -newer "$mir/gmir-native")
-test -z "$stale" || fail "run sh mir-infra/build.sh again. Newer sources: $stale"
-stale=$(find mir-infra/llvm -type f -newer "$mir/mir-llc")
+test -f "$mir/complete" || fail "run sh mir-infra/build.sh first"
+stale=$(find mir-infra/src mir-infra/gmir mir-infra/llvm mir-infra/build.sh \
+  mir-infra/clang.sh mir-infra/link.py -type f -newer "$mir/complete")
 test -z "$stale" || fail "run sh mir-infra/build.sh again. Newer sources: $stale"
 for tool in "$mir/mir-llc" "$filecheck"; do
   "$tool" --version | grep -q -e "-gmir-$pin" || fail "$tool is not from LLVM $pin"

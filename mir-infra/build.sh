@@ -1,5 +1,5 @@
 #!/bin/sh
-# Relink the pinned static llc in a private directory. Do not build in the cache.
+# Relink the pinned static llc in a private directory. Leave LLVM untouched.
 set -eu
 cd "$(dirname "$0")"
 here=$PWD
@@ -8,58 +8,58 @@ cache=${GMIR_CACHE:-$HOME/.cache/lean-gmir}
 repo=${MIR_LLVM_REPO:-$cache/llvm.git}
 if [ -d "$here/../.build/llvm/out" ]; then LLVM_ROOT=${LLVM_ROOT:-$here/../.build/llvm}; fi
 root=${LLVM_ROOT:-$cache/local-builds/$pin}
+root=$(cd "$root" && pwd -P)
 out=$root/out
 src=$root/src/llvm
-build=${MIR_BUILD:-$here/../.build/mir}
+# Keep local paths relative so ccache can reuse objects across checkouts.
+build=${MIR_BUILD:-../.build/mir}
 mkdir -p "$build"
-build=$(cd "$build" && pwd)
 . ./clang.sh
 cxx=$(clang_compiler "$out" CXX "${CXX:-}" clang++)
-compile() { cxx_command command "$@"; }
-cxx_command() {
-  action=$1
-  shift
-  "$action" "$cxx" -std=c++17 -O1 -DNDEBUG -fno-rtti -fno-exceptions -I"$out/include" -I"$src/include" -I"$here/llvm" -I"$src/tools/llc/lib" "$@"
-}
-case "${1:-all}" in
+action=${1:-all}
+case "$action" in
   prepare|capture|tools|all) ;;
   *) echo "usage: sh build.sh [all|prepare|capture|tools]" >&2; exit 2 ;;
 esac
-if [ "${1:-all}" != tools ]; then
+
+# Keep Ninja inputs stable across invocations.
+publish() {
+  if cmp -s "$1.new" "$1"; then
+    rm "$1.new"
+  else
+    mv "$1.new" "$1"
+  fi
+}
+
+# No single executable depends on all sources. Record the start of each
+# successful full build for the package freshness check.
+if [ "$action" = all ]; then touch "$build/complete.new"; fi
+if [ "$action" != tools ]; then
   hash=$(cat llvm/*.h llvm/hooks.patch build.sh | shasum -a 256 | cut -d' ' -f1)
-  objs=""
   files="lib/CodeGen/MIRParser/MIRParser.cpp lib/CodeGen/MIRParser/MIParser.cpp
          lib/CodeGen/MachineFunctionPass.cpp tools/llc/lib/NewPMDriver.cpp tools/llc/lib/llcdriver.cpp
          lib/Support/SHA256.cpp"
+  staging=$(mktemp -d "$build/patch.XXXXXXXX")
+  trap 'rm -rf "$staging"' EXIT
   for file in $files; do
-    mkdir -p "$build/$(dirname "$file")"
-    git --git-dir="$repo" cat-file blob "$pin:llvm/$file" > "$build/$file"
-    cmp "$src/$file" "$build/$file"
+    mkdir -p "$staging/$(dirname "$file")" "$build/$(dirname "$file")"
+    git --git-dir="$repo" cat-file blob "$pin:llvm/$file" > "$staging/$file"
+    cmp "$src/$file" "$staging/$file"
   done
-  patch -s -d "$build" -p1 < llvm/hooks.patch
+  patch -s -d "$staging" -p1 < llvm/hooks.patch
   for file in $files; do
-    # The capture hashes each byte that it writes. The LLVM archives have this file at -O0.
-    speed=""
-    case "$file" in lib/Support/SHA256.cpp) speed=-O2 ;; esac
-    file="$build/$file"
-    compile $speed -I"$src/lib/CodeGen/MIRParser" -I"$src/lib/Target/AMDGPU" -I"$out/lib/Target/AMDGPU" -I"$src/lib/Target/AArch64" -I"$out/lib/Target/AArch64" "-DMIR_LLVM_PIN=\"$pin\"" "-DMIR_ADAPTER_HASH=\"$hash\"" -c "$file" -o "$file.o" &
-    objs="$objs $!"
+    mv "$staging/$file" "$build/$file.new"
+    publish "$build/$file"
   done
-  for pid in $objs; do wait "$pid"; done
-  if [ "${1:-all}" = prepare ]; then exit 0; fi
-  ninja -C "$out" -t commands bin/llc | grep ' -o bin/llc ' | sed 's/.* -o bin\/llc //;s/ \&\& :$//' > "$build/libs.rsp"
-  test -s "$build/libs.rsp"
-  # The objects come before the archives. Then the linker does not take the archive copy of a file.
-  (cd "$out" && "$cxx" tools/llc/CMakeFiles/llc.dir/llc.cpp.o "$build"/lib/CodeGen/MIRParser/*.cpp.o "$build"/lib/CodeGen/*.cpp.o "$build"/tools/llc/lib/*.cpp.o "$build"/lib/Support/SHA256.cpp.o @"$build/libs.rsp" -o "$build/mir-llc.new")
-  # Each capture hashes the entire executable. Keep the symbols available
-  # to debuggers without reading them on every import.
-  if [ "$(uname -s)" = Linux ] && command -v objcopy >/dev/null 2>&1; then
-    (cd "$build" && objcopy --only-keep-debug mir-llc.new mir-llc.debug &&
-      objcopy --strip-all --add-gnu-debuglink=mir-llc.debug mir-llc.new)
-  fi
-  mv "$build/mir-llc.new" "$build/mir-llc"
 fi
-if [ "${1:-all}" != capture ]; then
+
+if [ "$action" != prepare ]; then
+  ninja -C "$out" -t commands bin/llc | grep ' -o bin/llc ' |
+    sed 's/.* -o bin\/llc //;s/ \&\& :$//' > "$build/libs.rsp.new"
+  test -s "$build/libs.rsp.new"
+  publish "$build/libs.rsp"
+fi
+if [ "$action" = tools ] || [ "$action" = all ]; then
   # Release llc accepts numeric combiner rule IDs. Reuse TableGen's name
   # matchers from the very same LLVM build without registering its options.
   rules="$build/CombinerRules.inc"
@@ -84,62 +84,99 @@ if [ "${1:-all}" != capture ]; then
     matcher X86 PostLegalizeGICombiner x86PostRule
   } > "$rules.new"
   test "$(grep -c '^  switch (RuleIdentifier.size())' "$rules.new")" -eq 12
-  if ! cmp -s "$rules.new" "$rules"; then
-    mv "$rules.new" "$rules"
-  else
-    rm "$rules.new"
+  publish "$rules"
+  # AsmParser pulls in compression support and its platform dependencies.
+  sed 's/.*libLLVMDemangle.a //' "$build/libs.rsp" > "$build/system.rsp.new"
+  publish "$build/system.rsp"
+fi
+
+# Quote each compiler argument for the shell, then escape Ninja's dollars.
+ninja_command() {
+  printf '%s\n' "$@" | sed "s/'/'\\\\''/g; s/^/'/; s/$/'/" | sed 's/\$/$$/g' | tr '\n' ' '
+}
+
+# Use the system linker on platforms without ELF LLD.
+lld=
+objcopy=
+if [ "$(uname -s)" = Linux ]; then
+  lld=$(command -v ld.lld || :)
+  objcopy=$(command -v objcopy || :)
+fi
+compiler=$(command -v "$cxx")
+linker=${lld:-$("$compiler" -print-prog-name=ld)}
+linker=$(command -v "$linker")
+{
+  printf 'builddir = %s\n' "$build" | sed 's/\$/$$/g'
+  printf 'rule compile\n  command = '
+  if command -v ccache >/dev/null 2>&1; then printf 'ccache '; fi
+  ninja_command "$compiler" -std=c++17 -O1 -DNDEBUG -fno-rtti -fno-exceptions \
+    -I"$out/include" -I"$src/include" -Illvm -I"$src/tools/llc/lib" "-DMIR_LLVM_PIN=\"$pin\""
+  echo '$extra -MD -MF $out.d -MQ $out -c $in -o $out.tmp && test -s $out.d && mv $out.tmp $out'
+  echo '  depfile = $out.d'
+  echo '  deps = gcc'
+  echo '  description = CXX $out'
+  printf 'rule link\n  command = '
+  ninja_command python3 -I -S link.py "$cache/native" "$out" "$compiler" "$linker" "$objcopy"
+  echo '$out $in'
+  echo '  depfile = $out.d'
+  echo '  deps = gcc'
+  echo '  description = LINK $out'
+
+  if [ "$action" != tools ]; then
+    printf 'capture = '
+    ninja_command -I"$src/lib/CodeGen/MIRParser" -I"$src/lib/Target/AMDGPU" \
+      -I"$out/lib/Target/AMDGPU" -I"$src/lib/Target/AArch64" \
+      -I"$out/lib/Target/AArch64" "-DMIR_ADAPTER_HASH=\"$hash\""
+    echo
+    capture=""
+    for file in $files; do
+      echo "build \$builddir/$file.o: compile \$builddir/$file | $compiler"
+      # Capture hashes every byte it writes. LLVM builds SHA256.cpp at -O0.
+      case "$file" in
+        lib/Support/SHA256.cpp) echo '  extra = -O2' ;;
+        *) echo '  extra = $capture' ;;
+      esac
+      capture="$capture \$builddir/$file.o"
+    done
+    if [ "$action" != prepare ]; then
+      debug=""
+      if [ -n "$objcopy" ]; then debug=' | $builddir/mir-llc.debug'; fi
+      # Override archive copies with the patched objects.
+      echo "build \$builddir/mir-llc$debug: link $out/tools/llc/CMakeFiles/llc.dir/llc.cpp.o $capture \$builddir/libs.rsp | link.py $compiler $linker $objcopy"
+    fi
   fi
-  objs=""
-  # Review hashes whole compiler binaries. Link capture's -O2 object before
-  # libLLVMSupport, or use the archive on a clean tools-only build.
-  if [ -f "$build/lib/Support/SHA256.cpp.o" ]; then
-    objs="lib/Support/SHA256.cpp.o"
-  fi
-  bridge=""
-  # Quote each compiler argument for the shell, then escape Ninja's dollars.
-  ninja_command() {
-    printf '%s\n' "$@" | sed "s/'/'\\\\''/g; s/^/'/; s/$/'/" | sed 's/\$/$$/g' | tr '\n' ' '
-  }
-  {
-    printf 'builddir = %s\n' "$build" | sed 's/\$/$$/g'
-    printf 'rule compile\n  command = '
-    cxx_command ninja_command "-DMIR_LLVM_PIN=\"$pin\"" -I"$build" -I"$out/lib/Target/AArch64" -I"$here/src"
-    # Publish only successful compiles. Ninja records the dependencies for
-    # each output separately, including the two variants of Main.cpp.
-    echo '$extra -MMD -MF $out.d -MQ $out -c $in -o $out.tmp && test -s $out.d && mv $out.tmp $out'
-    echo '  depfile = $out.d'
-    echo '  deps = gcc'
-    echo '  description = CXX $out'
+
+  if [ "$action" = tools ] || [ "$action" = all ]; then
+    objs=""
+    if [ "$action" = all ] || [ -f "$build/lib/Support/SHA256.cpp.o" ]; then
+      objs='$builddir/lib/Support/SHA256.cpp.o'
+    fi
+    bridge=""
+    printf 'includes = '
+    ninja_command -I"$build" -I"$out/lib/Target/AArch64" -Isrc
+    echo
     for file in src/*.cpp src/Main.check gmir/*.cpp; do
-      obj="$(basename "$file").o"
+      obj="\$builddir/${file##*/}.o"
       extra=""
       case "$file" in
         src/Main.check) extra=-DMIR_CHECK_ONLY; file=src/Main.cpp; checker=$obj ;;
-        gmir/*) bridge="${bridge:-} $obj" ;;
+        gmir/*) bridge="$bridge $obj" ;;
         src/Align.cpp) search=$obj ;;
         src/Main.cpp) main=$obj ;;
         *) objs="$objs $obj" ;;
       esac
-      echo "build \$builddir/$obj: compile $file | build.sh"
-      echo "  extra = $extra"
+      echo "build $obj: compile $file | $compiler"
+      echo "  extra = \$includes $extra"
     done
-  } > "$build/tools.ninja"
-  ninja -f "$build/tools.ninja" -j "${JOBS:-3}"
-  cd "$build"
-  # Isolated suites may still have hard links to the previous tools.
-  link_tool() {
-    tool=$1
-    shift
-    compile "$@" -o "$tool.new"
-    mv "$tool.new" "$tool"
-  }
-  link_tool mir "$main" "$search" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a"
-  link_tool mir-check "$checker" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a"
-  libs=""
-  for lib in TableGen AsmParser Core Remarks BitstreamReader Option BinaryFormat TargetParser Support Demangle; do
-    libs="$libs $out/lib/libLLVM$lib.a"
-  done
-  # AsmParser pulls in compression support and its platform dependencies.
-  ninja -C "$out" -t commands bin/llc | grep ' -o bin/llc ' | sed 's/.*libLLVMDemangle.a //;s/ && :$//' > "$build/system.rsp"
-  link_tool gmir-native $bridge $objs $libs @"$build/system.rsp"
-fi
+    libs="$out/lib/libLLVMSupport.a $out/lib/libLLVMDemangle.a"
+    echo "build \$builddir/mir: link $main $search $objs $libs | link.py $compiler $linker"
+    echo "build \$builddir/mir-check: link $checker $objs $libs | link.py $compiler $linker"
+    libs=""
+    for lib in TableGen AsmParser Core Remarks BitstreamReader Option BinaryFormat TargetParser Support Demangle; do
+      libs="$libs $out/lib/libLLVM$lib.a"
+    done
+    echo "build \$builddir/gmir-native: link $bridge $objs $libs \$builddir/system.rsp | link.py $compiler $linker"
+  fi
+} > "$build/tools.ninja"
+ninja -f "$build/tools.ninja" -j "${JOBS:-3}"
+if [ "$action" = all ]; then mv "$build/complete.new" "$build/complete"; fi

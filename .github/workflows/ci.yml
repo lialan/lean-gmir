@@ -121,7 +121,7 @@ jobs:
           # With a restored build, build.sh reads only six source files.
           FILTER: ${{ steps.llvm.outputs.cache-hit == 'true' && '--filter=blob:none' || '' }}
         run: |
-          sudo apt-get update -q && sudo apt-get install -qy ninja-build clang
+          sudo apt-get update -q && sudo apt-get install -qy ninja-build clang lld ccache
           export MIR_LLVM_REPO="$RUNNER_TEMP/llvm.git"
           echo "MIR_LLVM_REPO=$MIR_LLVM_REPO" >> "$GITHUB_ENV"
           git init -q --bare "$MIR_LLVM_REPO"
@@ -148,6 +148,8 @@ jobs:
           grep -x "CMAKE_C_COMPILER:[A-Z]*=$CC" .build/llvm/out/CMakeCache.txt
           grep -x "CMAKE_CXX_COMPILER:[A-Z]*=$CXX" .build/llvm/out/CMakeCache.txt
           PATH="$SYSTEM_PATH" sh mir-infra/build.sh
+      - name: Check incremental builds and cross-worktree reuse
+        run: PATH="$SYSTEM_PATH" sh mir-infra/tests/native-share.sh
       - name: Package the LLVM backend for the test matrix
         run: |
           tar --zstd -cf native.tar.zst .build/mir/{gmir-native,mir,mir-check,mir-llc} .build/llvm/out/bin/{FileCheck,llc}
