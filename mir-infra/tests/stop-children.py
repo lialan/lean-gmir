@@ -132,14 +132,15 @@ elif sys.argv[1] == "prove":
     for name, (target, number) in CASES.items():
         before, after = case(name, target, number, ["diff", OLD, NEW, "--forward", "--lean-seconds", 600, "--output", f"stop-{name}"])
         assert len(before) > 3 and not after, (name, after)
-else:
-    # A replay gives each claim to Lean again.
+    # A replay makes no model, and isolated.sh removes the program mir before the second phase. So make the evidence here.
     for path, operands in ((OLD, "%0, %1"), (NEW, "%1, %0")):
         path.write_text(legal_pairs.text({"sum": f"""%0:_(i32) = COPY $vgpr0
                 %1:_(i32) = COPY $vgpr1
                 %2:_(i32) = G_ADD {operands}
                 $vgpr0 = COPY %2(i32)"""}))
     subprocess.run([gm, "diff", OLD, NEW, "--output", EVIDENCE], check=True, stdout=subprocess.DEVNULL)
+else:
+    # A replay gives each claim to Lean again.
     for name, number in (("replay-term", signal.SIGTERM), ("replay-kill", signal.SIGKILL)):
         before, after = case(name, "gmir", number, ["replay", "--strict", "--evidence", EVIDENCE], program="lean")
         assert len(before) > 3 and not after, (name, after)
