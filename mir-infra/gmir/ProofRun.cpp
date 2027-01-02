@@ -389,7 +389,8 @@ KernelResult ProofRun::checkLean(const std::string &Source, std::string &Result,
   if (isStopReason(Unfinished)) {
     // searchReason reads the last line of an attempt.
     Result += "\n" + Unfinished;
-    if (!opt.replay && !IsOwnReplay)
+    // A replay has its own diagnostic. `replay FILE` does not set opt.replay.
+    if (!opt.replay && opt.command != "replay" && !IsOwnReplay)
       Diagnostic("proof", "LEAN_STOPPED", opt.source.native()).emit(Unfinished);
   }
   return Check.Result;
