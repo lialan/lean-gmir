@@ -25,7 +25,9 @@ def examples():
         overflow=(*([*fx.block(f"%r = {flag}G_ADD %x, %y", "%r"), RETURN] for flag in ("", "nsw ")), "REFUTED"),
         shared=([*fx.block("%r = G_ADD %x, %x", "%r", entry=1), RETURN],
                 [*fx.block("%r = G_SHL %x, #1", "%r", entry=1), RETURN], "PROVED"),
-        independent=(*(legal_mir.wide(lines) for lines in choices["c15_split"][:2]), "REFUTED"),
+        # The list of test_choice_production in native_gaps.json has the same pair.
+        independent=(*(legal_mir.wide(lines) for lines in choices["c15_split"][:2]),
+                     native_report.Limit("REFUTED", "UNSUPPORTED", "expected a frozen input lane")),
         vector_store=vector["swapped"], merge=vector["merged"],
         fp_store=(*([*lines, RETURN] for lines in float_memory_cases.CHOICES["joint_zero_memory"][:2]), "REFUTED"))
 
@@ -72,6 +74,9 @@ class Entry(unittest.TestCase):
                     row = rows[name]
                     if want is None:
                         self.assertNotIn(row["status"], native_report.DECIDED, row)
+                        continue
+                    if isinstance(want, native_report.Limit):
+                        native_report.at_limit(self, row, want, again[name])
                         continue
                     self.assertEqual((row["status"], row["scope"]), (want, "Function"), row.get("reason"))
                     self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])

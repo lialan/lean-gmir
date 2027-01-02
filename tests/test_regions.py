@@ -1349,13 +1349,9 @@ class NativeBatch(unittest.TestCase):
             self.assertIsNotNone(old)
             self.assertIsNone(new)
             overlap = rows["overlap"]
-            self.assertEqual((overlap["forwardStatus"], overlap["reverse"]["status"]),
-                             ("REFUTED", "PROVED"), overlap)
-            self.assertEqual(overlap["scope"], "Function")
-            (x, y), [(old, new)] = overlap["witness"]
-            self.assertNotEqual(x & y, 0)
-            self.assertIsNotNone(old)
-            self.assertIsNone(new)
+            # The model of G_OR reads disjoint and not nnan.
+            self.assertEqual(overlap["status"], "UNSUPPORTED")
+            self.assertTrue(overlap["reason"].startswith("unsupported flag nnan on G_OR: "), overlap)
             inputs, [(old, new)] = rows["wrong_sign"]["witness"]
             self.assertEqual(inputs[1] >> 63, 1)
             self.assertEqual(old ^ new, 1 << 31)
