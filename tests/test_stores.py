@@ -88,7 +88,11 @@ class Real(unittest.TestCase):
     PROVED = {*CONSTANT, "extracting_vec_elt_with_const_idx_preserves_load_mmo_pointer"}
 
     def test_the_workload_and_its_mutants(self):
-        texts = [(self.FILES / (n + ".mir")).read_text() for n in ("before", "after")]
+        outputs = [(self.FILES / (n + ".mir")).read_text() for n in ("before", "after")]
+        # LLVM's test returns the loaded value in an SGPR, which has one value for the wave. The claim is about one lane, so the tool refuses this.
+        leave = "$sgpr0 = COPY %3(s32)\n    SI_RETURN_TO_EPILOG implicit $sgpr0\n"
+        texts = [text.replace(leave, leave.replace("sgpr", "vgpr")) for text in outputs]
+        self.assertTrue(all(text.count(leave) == 3 for text in outputs))
 
         def at(k, address):
             """The snapshot with another constant address in the two functions."""
@@ -109,9 +113,14 @@ class Real(unittest.TestCase):
                 self.assertEqual(code, 0, error)
                 again = {x["name"]: x["claim"]["status"] for x in native_report.manifests(folder / "out", answer)}
                 self.assertEqual({n: rows[n]["status"] for n in self.PROVED}, {n: again[n] for n in self.PROVED})
+                if name == "uniform":
+                    for n in self.CONSTANT:
+                        self.assertEqual(rows[n]["reason"], "the uniform register SGPR0 gets a value that can be different in each lane: "
+                                                            "it depends on G_LOAD at MI #2")
                 return {n: rows[n]["status"] for n in self.PROVED if rows[n].get("scope") == "Function"}
-            real, null, moved, wrong = each(one, (
-                ("real", *texts), ("null", texts[0], at(1, 8)), ("moved", at(0, 4096), at(1, 4108)), ("wrong", at(0, 4096), at(1, 4104))))
+            uniform, real, null, moved, wrong = each(one, (
+                ("uniform", *outputs), ("real", *texts), ("null", texts[0], at(1, 8)), ("moved", at(0, 4096), at(1, 4108)), ("wrong", at(0, 4096), at(1, 4104))))
+        self.assertEqual(uniform, {})
         self.assertEqual(real, dict.fromkeys(self.PROVED, "PROVED"))
         # The lane 2 for the lane 3. No object is at address 0, so there this is no counterexample, and no rule proves it.
         self.assertEqual(null.keys() & self.CONSTANT, set())

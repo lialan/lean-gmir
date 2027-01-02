@@ -2862,7 +2862,8 @@ body: |
             (source, target.replace("%1:vgpr", "%1:sgpr"), "lane-varying input to scalar bank"),
             (source, target.replace("%2:vgpr", "%2:sgpr"), "lane-varying input to scalar bank"),
             (source.replace("$vgpr0 = COPY", "$sgpr0 = COPY"),
-             target.replace("$vgpr0 = COPY", "$sgpr0 = COPY"), "lane-varying input to scalar bank"),
+             target.replace("$vgpr0 = COPY", "$sgpr0 = COPY"),
+             "the uniform register SGPR0 gets a value that can be different in each lane: it depends on VGPR0"),
             (target, source, "the two sides have different machine function properties"),
             (source.replace("legalized: true", "legalized: false"), target, "the two sides have different machine function properties"),
         )):

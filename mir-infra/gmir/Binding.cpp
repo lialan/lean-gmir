@@ -2267,6 +2267,112 @@ findSpaceError(const O &Facts) {
   return std::nullopt;
 }
 
+// A physical SGPR has one value for the wave, also in a function without
+// register banks. findLaneError() checks the registers that have a bank. This
+// function follows each value that can be different in two lanes through the
+// other registers. Such a value comes from
+// - a register that is not an SGPR, for example $vgpr0,
+// - an access to memory, also if the address is equal in all lanes: another
+//   agent can write between the accesses of two lanes,
+// - an operation that can read more than its operands: an intrinsic, a target
+//   instruction that is not in the list above, or an instruction for which LLVM
+//   has one of the properties mayLoad, mayStore, isCall and hasSideEffects, for
+//   example G_READ_REGISTER and G_GET_ROUNDING. LLVM does not give one of these
+//   properties to G_ADDRSPACE_CAST, but its result can be different in each
+//   lane for the same operand: see SIInstrInfo::getGenericValueUniformity. Each
+//   other generic instruction calculates its result from its operands, or from
+//   a state that has one value for the wave,
+// - G_IMPLICIT_DEF, if the register does not have the bank SGPR: each lane can
+//   have another undefined value, also after G_FREEZE. An operand with the flag
+//   undef is the same. LLVM permits this flag only on a register with a class,
+// - G_PHI, if a branch of the function can be different in two lanes.
+// The IR translator obeys the rule: it makes llvm.amdgcn.readfirstlane before
+// it writes a return value to an SGPR. Return the first write that does not
+// obey it. After a branch that can be different in two lanes, each write of an
+// SGPR in another block than the first is refused.
+static std::optional<std::pair<unsigned, std::string>>
+findUniformWrite(const O &Facts, const std::map<int64_t, std::string> &Banks) {
+  const auto &Rows = array(Facts, "mi");
+  std::map<int64_t, std::string> Varying;
+  std::string Branch;
+  auto FromOperands = [&](unsigned I, const O &MI) -> std::string {
+    for (const auto &Arg : array(MI, "operands")) {
+      const auto &Op = obj(Arg);
+      if (!Op.get("def") || flag(Op, "def"))
+        continue;
+      if (auto Reg = Op.getInteger("vreg")) {
+        if (Op.getBoolean("undef").value_or(false) &&
+            laneValues(Banks.at(*Reg)) != LaneValues::One)
+          return ("an undefined operand at MI #" + Twine(I)).str();
+        if (auto It = Varying.find(*Reg); It != Varying.end())
+          return It->second;
+      } else if (auto Name = Op.getString("phys").value_or("");
+                 !Name.empty() && laneValues(Name) != LaneValues::One)
+        return Name.str();
+    }
+    return "";
+  };
+  auto FromResult = [&](unsigned I, const O &MI) -> std::string {
+    auto Text = str(MI, "mnemonic");
+    StringRef Name = Text;
+    if (readsLane(Name, array(MI, "operands")))
+      return "";
+    bool Generic = Name.starts_with("G_") && Name != "G_INTRINSIC" &&
+                   Name != "G_INTRINSIC_CONVERGENT" &&
+                   !Name.starts_with("G_AMDGPU_");
+    if (num(MI, "mmoCount") || flag(MI, "load") || flag(MI, "store") ||
+        flag(MI, "call") || flag(MI, "sideEffects") ||
+        Name == "G_IMPLICIT_DEF" || Name == "G_ADDRSPACE_CAST" ||
+        (!Generic && !hasUniformResult(Name)))
+      return (Name + " at MI #" + Twine(I)).str();
+    return Name == "G_PHI" && !Branch.empty() ? Branch : FromOperands(I, MI);
+  };
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (auto [I, Row] : llvm::enumerate(Rows)) {
+      const auto &MI = obj(Row);
+      if (flag(MI, "debug"))
+        continue;
+      if (flag(MI, "branch") && Branch.empty()) {
+        Branch = FromOperands(I, MI);
+        Changed |= !Branch.empty();
+      }
+      auto Source = FromResult(I, MI);
+      if (Source.empty())
+        continue;
+      for (const auto &Arg : array(MI, "operands")) {
+        const auto &Op = obj(Arg);
+        auto Reg = Op.getInteger("vreg");
+        if (Reg && flag(Op, "def") &&
+            laneValues(Banks.at(*Reg)) != LaneValues::One)
+          Changed |= Varying.try_emplace(*Reg, Source).second;
+      }
+    }
+  }
+  for (auto [I, Row] : llvm::enumerate(Rows)) {
+    const auto &MI = obj(Row);
+    for (const auto &Arg : array(MI, "operands")) {
+      const auto &Op = obj(Arg);
+      auto Name = Op.getString("phys").value_or("");
+      if (Name.empty() || !flag(Op, "def") ||
+          laneValues(Name) == LaneValues::Each)
+        continue;
+      auto Source = FromResult(I, MI);
+      bool Value = !Source.empty();
+      if (!Value && num(MI, "bb") != num(obj(Rows.front()), "bb"))
+        Source = Branch;
+      if (!Source.empty())
+        return std::pair(
+            unsigned(I),
+            ("the uniform register " + Name +
+             (Value ? " gets a value" : " is written after a branch") +
+             " that can be different in each lane: it depends on " + Source)
+                .str());
+    }
+  }
+  return std::nullopt;
+}
+
 // The claim about an AMDGPU function is about one lane. A register of the bank
 // SGPR has one value for the wave. So an instruction can write such a register
 // only if its operation is in the list above and each register that it reads
@@ -2367,7 +2473,7 @@ findLaneError(const O &Facts, bool CommonContext) {
                    "uniform: " +
                    Name);
   }
-  return std::nullopt;
+  return findUniformWrite(Facts, Banks);
 }
 
 static bool isBound(const V &Binding) {

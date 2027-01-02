@@ -956,6 +956,18 @@ These limits also apply:
   result has no use, and if the operand is undefined: an undefined `VGPR` value can be different in each lane. The rule does not depend on the
   property `RegBankSelected`. If one register of a function has a bank or a class, a register without them can be different in each lane.
   Selected functions have their own model, which has no `SGPR`.
+  - **Physical SGPRs, also without banks.** A physical SGPR has one value for the wave, but the claim is about one lane. So a function is
+    `UNSUPPORTED` if it writes a value that can be different in each lane to a physical SGPR, for example with `$sgpr0 = COPY %x`. Such a
+    value comes from a register that is not an SGPR, for example `$vgpr0`, from an access to memory, from an intrinsic or a target instruction
+    that is not in the list, from `G_IMPLICIT_DEF`, also after `G_FREEZE`, or from a `G_PHI` if a branch uses such a value. The tool follows
+    the value through the other registers. An example of the reason is `the uniform register SGPR0 gets a value that can be different in each
+    lane: it depends on G_LOAD at MI #2`. After a branch on such a value, a write of a physical SGPR in another block than the first is
+    refused too. A load counts also if its address is uniform, because another agent can write between the accesses of two lanes. So some
+    right functions are refused. The high bits of `G_ANYEXT` are not such a value. The IR translator makes `llvm.amdgcn.readfirstlane` before
+    it writes a return value to an SGPR. This rule permits that form, but the function can still be `UNSUPPORTED` because of another limit.
+    There is one difference to a function with banks. There, only the operations in the list above can write an SGPR. Here, each generic
+    operation can do it if all its operands have one value for the wave, for example `G_ROTL`. `G_ADDRSPACE_CAST` and each operation with a
+    memory access or a side effect in LLVM cannot.
   - **Pointers with a bank.** The bank rule is the same for a pointer. A pointer, or a vector of pointers, can have the bank `SGPR` or `VGPR`.
     The item **Pointers** above gives the address spaces and the widths. These operations have a model: `COPY`, `G_BITCAST` (also to
     another address space), `G_CONSTANT`, `G_INTTOPTR`, `G_PTRTOINT`, `G_PTR_ADD`, `G_PTRMASK`, `G_SELECT`, `G_ICMP` with `eq` or `ne`,

@@ -65,6 +65,11 @@ def go(value, register="$sgpr30_sgpr31"):
     return (RESULT, f"{register} = COPY {value}(s64)", f"S_SETPC_B64 {register}, implicit $vgpr0_vgpr1")
 
 
+def uniform(lines):
+    """The same function with its entry values in SGPRs. The target of the branch is one value for the wave."""
+    return [line.replace("vgpr", "sgpr") if line.startswith("liveins") or "= COPY $" in line else line for line in lines]
+
+
 def inside(left):
     """The branch has a successor, so it can go to a block of the function."""
     lines = diamond(left=left, end=LEAVE)
@@ -105,7 +110,9 @@ CASES = {
     "open_middle": (open_middle(WIDE), open_middle(halves()), "UNSUPPORTED", "successors that differ from the branch"),
     # An indirect branch that leaves the function.
     "leave": (diamond(end=LEAVE), diamond(left=halves(), end=LEAVE), "PROVED", ""),
-    "leave_value": (diamond(end=go("%x")), diamond(left=halves(), end=go("%x")), "PROVED", ""),
+    "leave_value": (uniform(diamond(end=go("%x"))), uniform(diamond(left=halves(), end=go("%x"))), "PROVED", ""),
+    "leave_vector_value": (diamond(end=go("%x")), diamond(left=halves(), end=go("%x")), "UNSUPPORTED",
+                           "the uniform register SGPR30_SGPR31 gets a value that can be different in each lane: it depends on VGPR0_VGPR1"),
     "leave_operand": (diamond(end=(USE,)), diamond(left=halves(), end=(USE,)), "PROVED", ""),
     "leave_other_operand": (diamond(end=(USE,)), diamond(left=halves("%yl"), end=(USE,)), "REFUTED", ""),
     # The result is not an operand, but the code at the target can read it.
@@ -113,7 +120,7 @@ CASES = {
     "leave_swapped_phi": (diamond(left=(), right=(), phi="%x(s64), %bb.1, %y(s64), %bb.2", end=LEAVE),
                           diamond(left=(), right=(), phi="%y(s64), %bb.1, %x(s64), %bb.2", end=LEAVE), "REFUTED", ""),
     # Another address in the target, or another register.
-    "leave_other_value": (diamond(end=go("%x")), diamond(end=go("%y")), "REFUTED", ""),
+    "leave_other_value": (uniform(diamond(end=go("%x"))), uniform(diamond(end=go("%y"))), "REFUTED", ""),
     "leave_other_register": (diamond(end=go("%x")), diamond(end=go("%x", "$sgpr32_sgpr33")), "UNSUPPORTED",
                              "different control flow or return registers"),
     "leave_other_undef": (diamond(end=LEAVE), diamond(end=(RESULT, "S_SETPC_B64 undef $sgpr32_sgpr33")), "UNSUPPORTED",
