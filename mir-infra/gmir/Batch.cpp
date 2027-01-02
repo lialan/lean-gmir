@@ -31,6 +31,14 @@ struct Session {
     std::string Input;
     O Common;
     std::optional<std::string> IRPass;
+    // Old evidence of --run does not have the command in the list. It looks
+    // like a list from which runs were removed, so the text names both.
+    auto CheckList = [](bool Valid) {
+      require(Valid,
+              "RUN line replay mismatch: the runs are not the RUN lines of the "
+              "saved input files. If an older version of gmir made this "
+              "evidence with --run, make the evidence again");
+    };
     for (unsigned I = 0; I < Count; ++I) {
       auto Dir = Base.out / ("run-" + std::to_string(I));
       O Child = obj(load(Dir / "request.json"));
@@ -54,8 +62,7 @@ struct Session {
           Expected = commands(Text);
           Input = Text;
         }
-        require(Text == Input && Run == Expected.front(),
-                "RUN line replay mismatch");
+        CheckList(Text == Input && Run == Expected.front());
         Expected.erase(Expected.begin());
       }
       // The RUN line has the pass of a MIR input. Other fields come from the
@@ -72,7 +79,7 @@ struct Session {
       else
         require(Common == Child, "mixed proof modes in a list");
     }
-    require(Expected.empty(), "missing run of a RUN line");
+    CheckList(Expected.empty());
   }
 
   int run(std::vector<unsigned> Numbers) {

@@ -21,6 +21,8 @@ gm = ".lake/build/bin/gmir"
 OLD, NEW = Path("question-old.mir"), Path("question-new.mir")
 both, forward, failed = Path("question-both"), Path("question-forward"), Path("question-failed")
 RUNS, listed, selected = Path("question-runs.mir"), Path("question-listed"), Path("question-selected")
+PAIR, mixed = [Path("question-first.mir"), Path("question-second.mir")], Path("question-mixed")
+failed_runs = Path("question-failed-runs")
 LINES = [f"llc -mtriple=amdgcn-amd-amdhsa -mcpu={cpu} -run-pass=legalizer -o - %s" for cpu in ("gfx900", "gfx1250", "gfx900")]
 # The old and the new operation. The words are for the directions from old to new and from new to old.
 CASES = {
@@ -51,6 +53,20 @@ def write(path, value):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def recount(report, counts):
+    """Put the counts of the rows into the report."""
+    report["counts"] = counts
+    summary = report["summary"]
+    words = dict(proven="PROVED", refuted="REFUTED", unknown="UNKNOWN", unsupported="UNSUPPORTED")
+    summary |= {key: counts.get(word, 0) for key, word in words.items()}
+    summary.pop("errors", None)
+    if "TIMEOUT" in counts:
+        summary["timeout"] = counts["TIMEOUT"]
+    summary["discovered"] = sum(counts.values())
+    summary["attempted"] = summary["discovered"] - counts.get("UNSUPPORTED", 0)
+    summary["verdict"] = "REFUTED" if "REFUTED" in counts else "PARTIAL" if len(counts) > 1 else next(iter(counts))
+
+
 def changed(source, name, change):
     """A copy of the evidence in which `change` edits the report, and the counts agree with the rows."""
     copy = Path("question-changed-" + name)
@@ -61,15 +77,7 @@ def changed(source, name, change):
     counts = {}
     for row in rows.values():
         counts[row["status"]] = counts.get(row["status"], 0) + 1
-    report["counts"] = counts
-    summary = report["summary"]
-    words = dict(proven="PROVED", refuted="REFUTED", unknown="UNKNOWN", unsupported="UNSUPPORTED")
-    summary |= {key: counts.get(word, 0) for key, word in words.items()}
-    summary.pop("errors", None)
-    if "TIMEOUT" in counts:
-        summary["timeout"] = counts["TIMEOUT"]
-    summary["attempted"] = len(rows) - counts.get("UNSUPPORTED", 0)
-    summary["verdict"] = "REFUTED" if "REFUTED" in counts else "PARTIAL"
+    recount(report, counts)
     write(copy / "report.json", report)
     return copy
 
@@ -109,8 +117,9 @@ def remove_direction(copy, report, rows):
             rows[name] = one[name]
 
 
-def run_list(source, name, kept, request={}, child={}):
-    """A copy of the evidence of `gmir pass` with the runs of `kept`. The report, the counts and the digests agree with them."""
+def run_list(source, name, kept, request={}, child={}, edit=None):
+    """A copy of the evidence of `gmir pass` with the runs of `kept`. The report, the counts and the digests agree with them.
+    `edit` changes the directory and the report of each run."""
     copy = Path("question-runs-" + name)
     copy.mkdir()
     report = json.loads((source / "report.json").read_text())
@@ -121,15 +130,40 @@ def run_list(source, name, kept, request={}, child={}):
         row = json.loads((part / "report.json").read_text())
         if child and not index:
             row["request"] = write(part / "request.json", json.loads((part / "request.json").read_text()) | child)
+        if edit:
+            edit(part, row)
         digests.append(write(part / "report.json", row))
-        runs.append(report["runs"][old] | dict(directory=part.name))
+        runs.append(report["runs"][old] | row["runs"][0] | dict(directory=part.name))
         for word, number in row["counts"].items():
             counts[word] = counts.get(word, 0) + number
     write(copy / "request.json", json.loads((source / "request.json").read_text()) | dict(count=len(kept)) | request)
-    total = sum(counts.values())
-    summary = report["summary"] | dict(attempted=total, discovered=total, proven=counts["PROVED"])
-    write(copy / "report.json", report | dict(runs=runs, digests=digests, counts=counts, summary=summary))
+    report |= dict(runs=runs, digests=digests)
+    recount(report, counts)
+    write(copy / "report.json", report)
     return copy
+
+
+def hide_run_error(part, report):
+    """`hide_error` for a run in a list. A run with only errors has no library model, so this also comes from the other
+    run."""
+    source = listed / "run-0"
+    other = json.loads((source / "report.json").read_text())
+    row = other["runs"][0]["functions"]["narrow"]
+    report["runs"][0]["functions"]["narrow"] = without_verdict(row, "UNKNOWN", OPEN)
+    report["model"] = other["model"]
+    for name in (f"binding-{row['index']}.json", "model.json"):
+        shutil.copy(source / name, part)
+    recount(report, dict(UNKNOWN=1))
+
+
+def add_run_line(part, report):
+    """Add a RUN line to the saved input file."""
+    source = part / "input.mir"
+    source.write_text(f"# RUN: {LINES[1]}\n" + source.read_text())
+
+
+def saved_inputs(output):
+    return {entry["inputs"]["input.mir"] for entry in output["question"]["runs"]}
 
 
 def missing_runs(output):
@@ -177,6 +211,12 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         $vgpr0 = COPY %4(s32)""")).replace("legalized: true", "legalized: false"))
     assert run(0, "pass", RUNS, "--output", listed)["counts"] == dict(PROVED=3)
     shutil.copy(RUNS, "question-again.mir")
+    # Two files with different contents. The second RUN line of the first file does not start with llc.
+    for path, lines in zip(PAIR, ([LINES[0], "not " + LINES[1]], LINES[:2])):
+        path.write_text("".join(f"# RUN: {line}\n" for line in lines) + RUNS.read_text().split("\n", len(LINES))[-1])
+    assert run(0, "pass", *PAIR, "--output", mixed)["counts"] == dict(PROVED=3)
+    report = run(1, "pass", RUNS, "--output", failed_runs, GMIR_TEST_BIND_ERROR="narrow")
+    assert report["counts"] == dict(TOOL_ERROR=3), report["counts"]
     assert run(0, "pass", RUNS, "question-again.mir", "--run", LINES[0], "--output", selected)["counts"] == dict(PROVED=2)
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
@@ -197,10 +237,10 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     assert output["question"]["request"] == dict(count=3, format="RequestList/v1") and not missing_runs(output), output["question"]
     # A copy with equal contents is correct, so each rejection below has its own cause.
     assert answer(run_list(listed, "equal", [0, 1, 2]))["status"] == "ACCEPTED"
-    line = "RUN line replay mismatch"
-    for name, kept, request, child, reason in (("deleted", [0, 2], {}, {}, line), ("copied", [0, 0, 2], {}, {}, line),
-                                               ("order", [1, 0, 2], {}, {}, line), ("last", [0, 1], {}, {}, "missing run of a RUN line"),
-                                               ("other-line", [0, 1, 2], {}, dict(run=LINES[1]), line),
+    line, again = "RUN line replay mismatch", "with --run, make the evidence again"
+    for name, kept, request, child, reason in (("deleted", [0, 2], {}, {}, again), ("copied", [0, 0, 2], {}, {}, again),
+                                               ("order", [1, 0, 2], {}, {}, again), ("last", [0, 1], {}, {}, again),
+                                               ("other-line", [0, 1, 2], {}, dict(run=LINES[1]), again),
                                                ("selected", [0, 1, 2], dict(run=LINES[0]), {}, line),
                                                ("mode", [0, 1, 2], {}, dict(mode="offline"), "mixed commands in a list"),
                                                ("limit", [0, 1, 2], {}, dict(format="CaptureRequest/v3", leanSeconds=50),
@@ -213,7 +253,19 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     request = json.loads((selected / "request.json").read_text())
     copy = run_list(selected, "without-command", [0, 1])
     write(copy / "request.json", {key: value for key, value in request.items() if key != "run"})
-    assert line in answer(copy, code=2)
+    assert again in answer(copy, code=2)
     # These copies are the evidence of `gmir pass` with --run. Only the RUN lines in the output show that runs are absent.
     for copy in (run_list(listed, "as-selected", [0, 2], dict(run=LINES[0])), listed / "run-0"):
         assert missing_runs(answer(copy)) == [LINES[1]]
+    # The output has the number of the RUN lines that the tool skips.
+    output, digests = answer(mixed), [hashlib.sha256(path.read_bytes()).hexdigest() for path in PAIR]
+    assert (output["question"]["skippedRunLines"], "runsNotInEvidence" in output["question"]) == (1, False), output["question"]
+    assert saved_inputs(output) == set(digests), output["question"]
+    # An input file that is removed with its results. Only the absent digest shows it.
+    output = answer(run_list(mixed, "without-file", [1, 2]))
+    assert saved_inputs(output) == {digests[1]} and not {"skippedRunLines", "runsNotInEvidence"} & output["question"].keys(), output
+    # A RUN line that is added to the saved input file is an error: the list has no run for it.
+    assert again in answer(run_list(listed, "added-line", [0, 1, 2], edit=add_run_line), code=2)
+    answer(failed_runs, code=2)
+    output = answer(run_list(failed_runs, "error", [0, 1, 2], edit=hide_run_error))
+    assert (output["counts"], output["checked"]["total"], output["notChecked"]["total"]) == (dict(UNKNOWN=3), 0, 3), output

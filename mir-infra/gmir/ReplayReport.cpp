@@ -29,6 +29,8 @@ struct ReplayReport {
   // The runs of `gmir pass` for each saved input.
   std::map<std::string, std::set<std::string>> RunsByInput;
   std::map<std::string, Strings> LinesByInput;
+  // The number of RUN lines that do not start with llc.
+  std::map<std::string, unsigned> OtherLines;
   unsigned OpenRows = 0;
 
   static void increase(O &Numbers, StringRef Key, int64_t By = 1) {
@@ -91,7 +93,9 @@ struct ReplayReport {
       auto Digest = str(Inputs, Name);
       RunsByInput[Digest].insert(str(Question, "run"));
       unsigned Count;
-      LinesByInput[Digest] = commands(readFile((Dir / Name).native()), &Count);
+      auto Lines = commands(readFile((Dir / Name).native()), &Count);
+      OtherLines[Digest] = Count - Lines.size();
+      LinesByInput[Digest] = std::move(Lines);
     }
     Question["inputs"] = std::move(Inputs);
     if (auto It = State.Targets.find(Dir.native()); It != State.Targets.end()) {
@@ -165,6 +169,11 @@ struct ReplayReport {
             Missing.push_back(O{{"input", Input}, {"run", Line}});
       if (!Missing.empty())
         Result["runsNotInEvidence"] = std::move(Missing);
+      unsigned Skipped = 0;
+      for (const auto &Entry : OtherLines)
+        Skipped += Entry.second;
+      if (Skipped)
+        Result["skippedRunLines"] = Skipped;
     }
     if (auto Equiv = Request.getBoolean("equiv"))
       addDirection(Result, !*Equiv);

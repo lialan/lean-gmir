@@ -507,11 +507,23 @@ Replay does not accept these changes:
 
 So a replay does not prove these two things:
 
-- **That the question is your question.** The field `question` of the output has the command, the direction, the pass, the target and the
-  SHA-256 digests of the input files. Compare them with your request and with your files, for example with `sha256sum`. For `gmir pass`,
-  `question.runsNotInEvidence` has the `RUN` lines of the saved files that the evidence does not cover.
+- **That the question is your question.** The field `question` of the output has the question of the evidence. Compare it with your
+  request, see the list below.
 - **That a row without a verdict has no counterexample and no error.** The field `notChecked` has the number of these
   rows and their names.
+
+If you read the output of a replay, compare these values with your request and your files:
+
+- `question.command`, and `direction`, `pass` and `targets` in `question.runs`, are those of your request.
+- The SHA-256 digest of each of your input files is in `inputs` of an object of `question.runs`. Calculate the digest with
+  `sha256sum`. If a digest is absent, the evidence has no result for that file.
+- `question.runsNotInEvidence` is absent, if you did not use `--run`. It has the `RUN` lines that start with `llc` and that the
+  evidence does not cover.
+- `question.request.run` is absent, or it is the command that you gave to `--run`.
+- `notChecked.total` is 0. If it is not 0, each function in `notChecked.names` is an open question.
+
+`gmir pass` runs only the `RUN` lines that start with `llc`. It skips a line such as `not llc ...` or
+`opt ... | llc ...`. A skipped line is not in `question.runsNotInEvidence`; `question.skippedRunLines` has the number of these lines.
 
 For a release check, make the evidence yourself with `gmir diff --strict-ci`. Then a row without a verdict gives an
 [exit code](#exit-codes) that is not 0. If you can only replay evidence from another person, compare the question, and read
